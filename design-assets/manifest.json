@@ -58,7 +58,7 @@
       "height": 640,
       "bytes": 210848,
       "sha256": "cb9ee5a38e92e023c9b4ccf25d1449b9b16ab9d3267a8bed041754983f9cae2c",
-      "status": "ready",
+      "status": "deployed",
       "source": "image_gen, optimized WebP"
     },
     {
