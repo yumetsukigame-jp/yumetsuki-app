@@ -43,7 +43,7 @@ export default function QuestBoard({ player, version, frames, overlay, psaAvaila
     <h2>{stage.id}．{stage.label}</h2>
     {previewStage !== null && <button type="button" onClick={() => { setPreviewStage(null); setSelected(null); }}>現在地の舞台に戻る</button>}
     {children}
-    <div className={styles.board}>
+    <div className={styles.board} data-quest-map>
       <Image src={`/quest/${stage.background}`} alt="" fill sizes="(max-width: 600px) 94vw, 520px" priority />
       <svg className={styles.paths} viewBox="0 0 100 150" aria-hidden="true">
         <defs>

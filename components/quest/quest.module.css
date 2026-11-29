@@ -134,15 +134,27 @@
 .gamePage > h1 { font-size:clamp(1.3rem,4vw,1.8rem); margin:6px 0 14px; }
 .gamePage > .nav { margin:6px 0; font-size:.9rem; }
 .gamePage summary { cursor:pointer; font-weight:700; }
-.gameLayout { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); grid-template-areas:"board grade"; gap:16px; align-items:start; }
-.gameLayout > .playArea { grid-area:board; min-width:0; }
-.gameLayout > .gradeCard { grid-area:grade; min-width:0; }
+.gameLayout { display:flex; flex-direction:column; gap:12px; }
+.gameLayout > .playArea { order:0; min-width:0; }
+.gameLayout > .gradeCard { order:1; min-width:0; }
 .gameLayout .playArea > .panel { margin-top:0; border-color:#a6854d; }
 .gameLayout .tabs { gap:4px; }
 .gameLayout .tabs button { flex:1; min-width:0; margin:0; padding:8px 2px; font-size:.85rem; white-space:nowrap; }
 .gameLayout .playFeedback { min-height:0; }
 .gameLayout .playFeedback:empty { display:none; }
-@media (max-width:760px) { .gameLayout { grid-template-columns:minmax(0,1fr); grid-template-areas:"board" "grade"; } }
+.questOperation { max-width:520px; margin:0 auto; }
+.page .operationGrade { font-size:1.05rem; font-weight:800; margin:4px 0; }
+.operationGoal { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; font-size:.9rem; }
+.page .operationCounts { font-size:.85rem; margin:4px 0; }
+.questOperation .psaPanel { grid-template-columns:28px minmax(0,1fr); font-size:.82rem; padding:6px 8px; margin:6px 0; }
+.questOperation .psaPanel > img { width:28px; height:28px; }
+.questOperation .psaPanel small { font-size:.75rem; }
+.gameLayout .diceControls { position:sticky; top:8px; z-index:6; max-width:520px; margin:6px auto; padding:6px; border:1px solid #a6854d; border-radius:12px; background:#fff6df; }
+.page .completion { padding:10px; background:#e4eff9; border-left:4px solid #354e86; border-radius:8px; font-weight:750; }
+.page .diceWaiting { font-size:.85rem; margin:8px 0; }
+.previewHighlights { list-style:none; display:grid; gap:4px; padding:0; margin:8px 0; font-size:.85rem; }
+.previewHighlights li { display:flex; gap:6px; align-items:start; padding:4px 8px; border-radius:8px; background:#fff1cc; }
+.previewHighlights b { color:#654611; flex-shrink:0; }
 
 .dicePreview { padding:10px 12px; margin:8px 0; border:1px solid #a6854d; border-radius:12px; background:#162847; color:#fff3d5; }
 .dicePreview h3 { margin:0 0 6px; font-size:.96rem; }

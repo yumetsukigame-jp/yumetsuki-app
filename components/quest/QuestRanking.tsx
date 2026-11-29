@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { QUEST_BOARD, questPercent } from "@/functions/src/quest/engine";
 import type { QuestProgress, QuestPublicRun } from "@/functions/src/quest/types";
 import { questCall, questError, type QuestRankingData } from "@/app/lib/quest";
 import styles from "./quest.module.css";
+import { questPositionLabel } from "./questPosition";
 
-export default function QuestRanking({ run, archive = false }: { run: QuestPublicRun; archive?: boolean }) {
+export default function QuestRanking({ run, archive = false, compact = false }: { run: QuestPublicRun; archive?: boolean; compact?: boolean }) {
   const [turn, setTurn] = useState("");
   const [data, setData] = useState<QuestRankingData | null>(null);
   const [error, setError] = useState("");
@@ -28,7 +30,7 @@ export default function QuestRanking({ run, archive = false }: { run: QuestPubli
     try {
       const next = await questCall<QuestRankingData>("listQuestProgress", { runId: run.id, archive,
         ...(turn ? { turn: Number(turn) } : {}), cursor: data.nextCursor });
-      if (ticket === generation.current) setData({ ...next, items: [...data.items, ...next.items] });
+      if (ticket === generation.current) setData({ ...next, items: [...new Map([...data.items, ...next.items].map(item => [item.id, item])).values()] });
     } catch (error) { if (ticket === generation.current) setError(questError(error)); }
     finally { if (ticket === generation.current) setBusy(false); }
   }
@@ -36,9 +38,17 @@ export default function QuestRanking({ run, archive = false }: { run: QuestPubli
     return <li key={player.id} className={own ? styles.ownRow : ""}>
       <strong>{player.rank}位　{player.displayName}{own ? "（あなた）" : ""}</strong>
       <span>{questPercent(player.score, run.rules)}% ／ Lv.{player.level} ／ 使用{player.used}回</span>
-      <small>{QUEST_BOARD.stages[Number(player.tileId[1]) - 1].label}・{player.tileId}</small>
+      <small>{questPositionLabel(player.tileId, run.rules.boardVersion)}</small>
     </li>;
   }
+  if (compact) return <section className={styles.panel}>
+    <h2>あなたの順位</h2>
+    {error && <p role="alert">{error}</p>}
+    {busy && <p role="status">順位を読み込んでいます…</p>}
+    {data?.own ? <ol className={styles.ranking}>{row(data.own, true)}</ol>
+      : data && <p>あなたの記録はまだありません。</p>}
+    <Link href="/quest/ranking" prefetch={false}>ランキングを見る</Link>
+  </section>;
   return <section className={styles.panel}>
     <h2>みんなの航路</h2>
     <p className={styles.small}>同じ開催回の参加者を集計しています。回数を選ぶと、その回を振り終えた時点の比較になります。</p>
@@ -55,10 +65,12 @@ export default function QuestRanking({ run, archive = false }: { run: QuestPubli
       }}><span>{stage} {["書斎", "回廊", "庭", "塔"][stage - 1]}</span><strong>{count}人</strong></div>)}
     </div>
     <h2>星務進捗ランキング</h2>
-    <p className={styles.small}>丸める前の評価点順。同点は同順位です。救済による最終評価の補填はこの達成率には加算しません。</p>
+    <p className={styles.small}>評価点順・同点は同順位</p>
+    <details><summary>集計の詳しいルール</summary><p>丸める前の評価点で比較します。救済による最終評価の補填は達成率には加算しません。</p></details>
     {error && <p role="alert">{error}</p>}
-    {data?.own ? <ol className={styles.ranking}>{row(data.own, true)}</ol> : data && <p>この比較時点のあなたの記録はまだありません。</p>}
-    <ol className={styles.ranking}>{data?.items.map(player => row(player))}</ol>
+    {data?.own && !data.items.some(player => player.id === data.own?.id)
+      ? <ol className={styles.ranking}>{row(data.own, true)}</ol> : data && !data.own && <p>この比較時点のあなたの記録はまだありません。</p>}
+    <ol className={styles.ranking}>{data?.items.map(player => row(player, player.id === data.own?.id))}</ol>
     {busy && <p role="status">航路を読み込んでいます…</p>}
     {data?.items.length === 0 && <p>この時点の記録はまだありません。</p>}
     {data?.nextCursor && <button type="button" disabled={busy} onClick={() => void more()}>次の25人を見る</button>}

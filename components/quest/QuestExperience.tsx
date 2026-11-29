@@ -14,6 +14,8 @@ import { QUEST_LEVEL_LIMIT, questLevelLimit } from "@/functions/src/quest/level"
 import type { QuestAction, QuestPlayer, QuestStep } from "@/functions/src/quest/types";
 import QuestBoard from "./QuestBoard";
 import QuestRanking from "./QuestRanking";
+import QuestDicePreview from "./QuestDicePreview";
+import { questPositionLabel } from "./questPosition";
 import styles from "./quest.module.css";
 
 type Request = { runId: string; version: number; requestId: string; action: QuestAction | "sync" };
@@ -96,6 +98,11 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       const ticket = generation.current;
       const current = () => ticket === generation.current && auth.currentUser?.uid === actor;
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const focusMap = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const map = playArea.current?.querySelector("[data-quest-map]");
+        if (current() && map) window.scrollBy({ top: map.getBoundingClientRect().bottom - innerHeight + 12, behavior: "instant" });
+        resolve();
+      })));
       setScoreChange(""); setChecking(!!retry); setConfirmedDie(null);
       const request: Request = retry ?? { runId: run.id, version: player.version, action, requestId: crypto.randomUUID() };
       setPending(request);
@@ -103,10 +110,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       try {
         if (["roll", "bridge", "flower", "shortcut-use"].includes(action)) {
           setBoardFocus(value => value + 1);
-          await new Promise<void>(resolve => requestAnimationFrame(() => {
-            playArea.current?.scrollIntoView({ block: "start", behavior: "instant" });
-            resolve();
-          }));
+          await focusMap();
         }
         if (auth.currentUser?.uid !== actor) return;
         if (action === "roll" && !retry) setOverlay({ title: "星のサイコロ", kind: "dice" });
@@ -175,6 +179,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         setView(previous => previous?.run?.id === run.id ? { ...previous, player: result.player, dueDice: 0, forecast: null } : previous);
         clearRequest(request, actor);
         setStatus([`出目 ${result.player.lastDie ?? "—"}`, earned > 0 && `星ポイント ＋${earned} ${rewardText}`, psaMessage, result.player.level > player.level && `Lv.${player.level} → ${result.player.level}`].filter(Boolean).join(" · "));
+        if (["roll", "bridge", "flower", "shortcut-use"].includes(action)) await focusMap();
         await reload();
         if (current() && (earned > 0 || psaMessage || promoted)) {
           if (earned > 0 || psaMessage) await wait(reduced ? 400 : 1100);
@@ -202,7 +207,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     ? Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, clock) - player.normalGranted)
     : view?.dueDice ?? 0;
   const nextRelease = run ? questNextDiceRelease(run.rules, run.startsAt, run.endsAt, clock) : null;
-  const canRoll = open && !!player && !player.pending && player.used < run.rules.maxTurns && questTile(player.tileId).kind !== "finish" &&
+  const canRoll = open && !!player && !player.result && !player.pending && player.used < run.rules.maxTurns && questTile(player.tileId).kind !== "finish" &&
     player.used < player.normalGranted + dueDice;
   const evaluation = player && run ? player.result ?? questResult(player, run.rules) : null;
   const grade = evaluation?.group ?? null;
@@ -222,6 +227,25 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     : null;
   const canRescue = open && player && run.rules.rescue.enabled && !player.rescueUsed && player.rescueCredits > 0 &&
     player.used >= run.rules.rescue.fromTurn && player.score < run.rules.rescue.belowScore;
+  const completed = !!player && !player.pending && (player.used >= (run?.rules.maxTurns ?? 0) || questTile(player.tileId).kind === "finish");
+  const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
+  const availableDice = player && run ? Math.max(0, Math.min(run.rules.maxTurns, player.normalGranted + dueDice) - player.used) : 0;
+  const psaStatus = run && player && !!run.rules.psaLimit && <div className={styles.psaPanel}>
+    <Image src="/quest/psa-fragment.png" alt="" width={42} height={42} />
+    <strong>{player.psaTicketIssued ? "何かのPSAガチャ チケット獲得" : player.psaReserved
+      ? `PSAチケット枠を確保済み${settling ? " · 結果確定後に付与" : ""}` : `PSAのかけら ${player.psaFragments ?? 0}／${PSA_FRAGMENT_TARGET}`}</strong>
+    {!player.psaTicketIssued && <div className={styles.fragmentCollection} aria-hidden="true">
+      {Array.from({ length: PSA_FRAGMENT_TARGET }, (_, index) =>
+        <Image key={index} src="/quest/psa-fragment.png" alt="" width={24} height={24}
+          data-filled={player.psaReserved || index < (player.psaFragments ?? 0)} />)}
+    </div>}
+    {player.psaTicketIssued ? <Link href="/nanika-gacha">何かのPSAガチャへ</Link>
+      : player.psaReserved ? !settling && <small>第４ステージに到達せずに開催を終えると付与されます。</small>
+      : <small>{player.reachedStages.includes(4) ? "第４ステージ到達により、かけら・チケット枠は失効しました。"
+        : player.result || completed || settling ? "PSAチケット枠は未確保です。"
+        : !(run.psaRemaining ?? 0) ? "チケット枠が埋まり、かけらの出現は終了しました。"
+        : `チケット残り ${run.psaRemaining}枠 · 第４ステージで失効`}</small>}
+  </div>;
   const distributionNotice = run && <p className={styles.notice} aria-live="polite">
     {run.state !== "published" || clock >= run.endsAt ? "この開催のサイコロ配布は終了しました。"
       : run.rules.distribution.mode === "admin" ? (run.adminReleased ?? 0) >= run.rules.maxTurns
@@ -236,8 +260,10 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       {!rankingOnly && <Image src={run.thumbnail} alt="" width={900} height={600} unoptimized style={{ width: "100%", height: "auto", maxHeight: 280, objectFit: "contain" }} />}
       <p style={{ whiteSpace: "pre-wrap" }}>{run.description}</p>
       <p className={styles.small}>{formatJstDateTime(new Date(run.startsAt))} 〜 {formatJstDateTime(new Date(run.endsAt))}</p>
-      <p>公開・参加条件：{run.publicFlags.map(flag => questFlags[flag]).join(" ／ ")}</p>
-      <p className={styles.small}>参加条件は参加時に確認し、この開催回の資格として保存します。参加無料。星ポイントはクエスト内の経験値で、通常ポイントや発送物には交換されません。</p>
+      <p>公開範囲：{run.publicFlags.includes("public") ? "全体公開" : run.publicFlags.includes("limited") ? "限定公開" : "対象者限定"}</p>
+      <p>参加条件：{run.publicFlags.filter(flag => flag !== "public").map(flag => questFlags[flag]).join(" ／ ") || "どなたでも参加できます"}</p>
+      <p className={styles.small}>参加無料。星ポイントはクエスト内の経験値で、通常ポイントや発送物には交換されません。</p>
+      {(run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>開催回ID：{run.id}。限定開催をアーカイブで参照するときに使用します。</p>}
       <details><summary>この回の配布・評価ルール</summary>
         <p>通常サイコロ：{run.rules.distribution.mode === "admin" ? `管理者が全体・個別に付与します。全体配布済みは累計${run.adminReleased ?? 0}個。途中参加でも未受取分を受け取れ、個別分との合計は${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "daily"
           ? `開始日分を含め、日本時間${run.rules.distribution.dailyStartHourJst}時の切り替えごとに１個。通算${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "interval"
@@ -248,7 +274,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       </details>
     </details>
     {!archiveId && !rankingOnly && (!gameMode || !player) && distributionNotice}
-    {!open && !archiveId && <p className={styles.notice}>{clock < run.startsAt ? "開催開始前です。" : run.state === "settling" ? "星務報告書を集計しています。" : "この開催の進行受付は終了しました。結果は集計後にアーカイブへ残ります。"}</p>}
+    {!open && !archiveId && (!gameMode || !player) && <p className={styles.notice}>{clock < run.startsAt ? "開催開始前です。" : run.state === "settling" ? "星務報告書を集計しています。" : "この開催の進行受付は終了しました。結果は集計後にアーカイブへ残ります。"}</p>}
     {!uid && <Link href="/login">ログインして参加条件を確認する</Link>}
     {uid && !player && archiveId && <p>この開催回へのあなたの参加記録はありません。</p>}
     {selecting && player && <Link href={`/quest/play/${encodeURIComponent(run.id)}`} prefetch={false} className={styles.playLink}>この開催でゲームを開く</Link>}
@@ -258,7 +284,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         if (selecting) router.push(`/quest/play/${encodeURIComponent(run.id)}`);
         else { await reload(); setStatus("参加を保存しました。この開催回の続きから遊べます。"); }
       })}>参加条件を確認して、この回に参加する</button></>}
-    <button type="button" disabled={busy} onClick={() => void operation(reload)}>保存済みの進行を再取得</button>
+    <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>
   </section>;
   return <main className={`${styles.page} ${gameMode ? styles.gamePage : ""}`}>
     <nav className={styles.nav}>{!gameMode && <Link href="/" prefetch={false}>トップ</Link>}<Link href="/quest" prefetch={false}>開催回を選ぶ</Link><Link href="/quest/guide" prefetch={false}>遊び方</Link><Link href="/quest/ranking" prefetch={false}>ランキング</Link>{!gameMode && <Link href="/quest/archive" prefetch={false}>アーカイブ</Link>}</nav>
@@ -283,7 +309,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       {!gameMode && runInformation}
       {player && !rankingOnly && !selecting && <>
         <div className={gameMode ? styles.gameLayout : undefined}>
-          <div className={styles.gradeCard} aria-live="polite" aria-label="星務評価">
+          <details className={styles.gradeCard} aria-label="星務評価" open={!gameMode}>
+            <summary>星務の詳細</summary>
             <p>{player.result ? "最終グループ" : "現在の星務評価"}</p>
             <strong className={styles.gradeTitle}>{grade && questGroups[grade]}</strong>
             {!player.result && <small>現在の実績による暫定評価です。最終グループは開催終了後に確定します。</small>}
@@ -301,21 +328,6 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <span className={styles.levelFill} style={{ width: `${questPercent(player.score, run.rules) - questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
               </div>
             </div>
-            {!!run.rules.psaLimit && <div className={styles.psaPanel}>
-              <Image src="/quest/psa-fragment.png" alt="" width={42} height={42} />
-              <strong>{player.psaTicketIssued ? "何かのPSAガチャ チケット獲得" : player.psaReserved
-                ? "PSAチケット枠を確保済み" : `PSAのかけら ${player.psaFragments ?? 0}／${PSA_FRAGMENT_TARGET}`}</strong>
-              {!player.psaTicketIssued && <div className={styles.fragmentCollection} aria-hidden="true">
-                {Array.from({ length: PSA_FRAGMENT_TARGET }, (_, index) =>
-                  <Image key={index} src="/quest/psa-fragment.png" alt="" width={24} height={24}
-                    data-filled={player.psaReserved || index < (player.psaFragments ?? 0)} />)}
-              </div>}
-              {player.psaTicketIssued ? <Link href="/nanika-gacha">何かのPSAガチャへ</Link>
-                : player.psaReserved ? <small>第４ステージに到達せずに開催を終えると、チケットが付与されます。</small>
-                : !player.result && <small>{player.reachedStages.includes(4) ? "第４ステージ到達により、かけら・チケット枠は失効しました。"
-                  : !(run.psaRemaining ?? 0) ? "チケット枠が埋まり、かけらの出現は終了しました。"
-                  : `チケット残り ${run.psaRemaining}枠 · 第４ステージでかけら・チケット枠は失効`}</small>}
-            </div>}
             {journeyOpen && nextGrade && nextGrade !== "top" && <p className={styles.gradeGoal}>
               次は <strong>{questGroups[nextGrade]}</strong> まであと <strong>{nextScore}点</strong>
               <small>到達点を伸ばそう。{player.level < levelLimit && run.rules.levelScore > 0 && nextScore !== null && <>レベルでも１つ上がるごとに＋{run.rules.levelScore}点。</>}</small>
@@ -344,7 +356,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <p>{forecast.policy}</p>
               </details>
             </div>}
-            {scoreChange && <p className={styles.scoreChange}>{scoreChange}</p>}
+            {!gameMode && scoreChange && <p className={styles.scoreChange}>{scoreChange}</p>}
             <details>
               <summary>評価点の内訳</summary>
               <p>実績の評価点：{player.score}点</p>
@@ -354,54 +366,68 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               {forecast && <p>終了見込みの達成率：中央値 {questPercent(forecast.median, run.rules)}% ／ 10〜90%の範囲 {questPercent(forecast.low, run.rules)}〜{questPercent(forecast.high, run.rules)}%（実績とは別の試算です）</p>}
               <p>受け取り済み {player.normalGranted}個 ／ 配布待ちの受け取り分 {dueDice}個 ／ 今振れる分 {canRoll ? Math.max(0, player.normalGranted + dueDice - player.used) : 0}個</p>
               {player.result && <div className={styles.notice}>
-                <p>到達マス {player.result.tileId} ／ Lv.{player.result.level} ／ 使用{player.result.used}回</p>
+                <p>到達マス {questPositionLabel(player.result.tileId, run.rules.boardVersion)} ／ Lv.{player.result.level} ／ 使用{player.result.used}回</p>
                 {player.result.rescueUsed && <p>月明かりの小径を使用。補填は中間の下限までで、実績の評価点は変わりません。</p>}
                 <p>旅の記念：{player.souvenirs.map(value => value === "starflower" ? "星咲きの花" : `第${value.slice(-1)}舞台への到達`).join("、") || "書斎で受けた星務"}</p>
               </div>}
               <p>星渡りの抜け道：{player.shortcut === "tracking" ? `１・２が５回続くと開放（${player.originalRolls.length}／５回）`
                 : player.shortcut === "missed" ? "今回は条件に届きませんでした" : player.shortcut === "used" ? "使用済み" : player.shortcut === "declined" ? "今回は見送りました" : "扉が開いています"}</p>
             </details>
-          </div>
+          </details>
         <div ref={playArea} className={styles.playArea}>
           <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} psaAvailable={open && (run.psaRemaining ?? 0) > 0 && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
             <p role="status" aria-live="polite" className={styles.playFeedback}>{status}</p>
-            {!archiveId && <>
-              <div className={styles.diceControls}>
+            {gameMode && scoreChange && <p className={styles.scoreChange}>{scoreChange}</p>}
+            <div className={styles.questOperation} aria-label="星務の操作">
+              {pending && !busy && !archiveId && <div className={styles.notice}>
+                <p>前の操作の結果を確認できませんでした。</p>
+                <button type="button" disabled={busy} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
+              </div>}
+              <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>
+              {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
+                {nextGrade !== "top" ? <strong>{questGroups[nextGrade]}まであと{nextScore}点</strong> : <>
+                  <strong>最上位へ：</strong>
+                  <span>{Number(player.tileId[1]) === 4 && questTile(player.tileId).progress >= run.rules.topMinProgress ? "✓" : "○"} 塔{run.rules.topMinProgress - questTile("s4-00").progress}マス目</span>
+                  <span>{player.level >= run.rules.topMinLevel ? "✓" : "○"} Lv.{run.rules.topMinLevel}</span>
+                </>}
+              </div>}
+              <p className={styles.operationCounts}>使用<strong>{player.used}／{run.rules.maxTurns}回</strong> · 振れる<strong>{canRoll ? availableDice : 0}個</strong></p>
+              {!pending && (player.result ? <p className={styles.completion}>結果が確定しました。</p>
+                : settling ? <p className={styles.completion}>結果を集計中</p>
+                : clock < run.startsAt ? <p>開催開始前です。</p>
+                : !player.pending && completed ? <p className={styles.completion}>{questTile(player.tileId).kind === "finish"
+                  ? `星見の塔に到着 · 現在は${questGroups[grade!]}`
+                  : `${run.rules.maxTurns}回の旅を完了 · 現在は${questGroups[grade!]}`}</p> : null)}
+              {psaStatus}
+            </div>
+              {!archiveId && (canRoll || pending?.action === "roll") && <div className={styles.diceControls}>
                 <div className={styles.diceResult} aria-live="polite">
                   <span className={`${styles.dice} ${busy && pending?.action === "roll" && confirmedDie === null ? styles.rolling : ""}`} aria-hidden="true">
                     {pending?.action === "roll" ? confirmedDie ?? (busy ? "★" : "?") : player.lastDie ?? "✧"}
                   </span>
                   <span>{pending?.action === "roll" ? confirmedDie !== null ? `出目 ${confirmedDie}` : busy ? checking ? "確認中" : "抽選中" : "出目は未確認" : player.lastDie ? `出目 ${player.lastDie}` : "星のサイコロ"}</span>
                 </div>
-                <button className={styles.primary} disabled={busy || !!pending || !canRoll} onClick={() => void act("roll")}>星のサイコロを振る</button>
-              </div>
-            </>}
+                {(!pending || busy) && <button className={styles.primary} disabled={busy || !!pending || !canRoll} onClick={() => void act("roll")}>星のサイコロを振る</button>}
+              </div>}
+            <div className={styles.questOperation}>
+              {dicePreview && <QuestDicePreview previews={dicePreview} psaEnabled={!!run.rules.psaLimit} />}
+              {!archiveId && !pending && !completed && !settling && !!dueDice && <button disabled={busy || !open} onClick={() => void act("sync")}>サイコロ{dueDice}個を受け取る</button>}
+              {!archiveId && !pending && open && player.pending?.kind === "branch" && <div className={styles.notice}><h3>進む道を選ぶ</h3><p>出目{player.lastDie}の残り{player.pending.steps}歩。同じターンを再開します。</p>
+                <button disabled={busy} onClick={() => void act("bridge")}>星の橋へ（塔を目指す）</button>
+                <button disabled={busy} onClick={() => void act("flower")}>巡る花壇へ（{run.rules.boardVersion === "quest-board-v3" ? "７つの花から星門を引く" : "星を集める"}）</button>
+              </div>}
+              {!archiveId && !pending && open && player.pending?.kind === "shortcut" && <div className={styles.notice}><h3>抜け道を使う／見送る</h3>
+                <button disabled={busy} onClick={() => void act("shortcut-use")}>抜け道を使って庭へ進む</button>
+                <button disabled={busy} onClick={() => void act("shortcut-skip")}>今回は見送る</button>
+              </div>}
+              {!pending && !completed && !settling && open && !player.pending && !canRoll && !dueDice &&
+                <p className={styles.diceWaiting}>{nextRelease ? `次のサイコロは${formatJstDateTime(new Date(nextRelease.at))}（${nextRelease.count}個・日本時間）`
+                  : run.rules.distribution.mode === "admin" ? "次の配布をお待ちください。次のサイコロは開催者の指定で配布されます。"
+                  : "予定されていたサイコロの配布はすべて完了しました。"}</p>}
+              {!completed && !settling && open && goalDistance !== null && goalDistance > 0 && <p className={styles.small}>ゴールまで最短あと{goalDistance}マス</p>}
+            </div>
           </QuestBoard>
-          {dicePreview && <details className={styles.dicePreview}>
-            <summary>次の出目で起きること</summary>
-            <ol>
-              {dicePreview.map(({ events, starPoints }, index) =>
-                <li key={index} data-special={events.length > 0}>
-                  <b>{index + 1}</b>
-                  <span>{events.length ? events.join(" ／ ") : "道を進む"}
-                    <small>{starPoints > 0 ? `星ポイント 合計＋${starPoints}` : "星ポイントなし"}</small>
-                  </span>
-                </li>)}
-            </ol>
-            <small>出目ごとの目安です。分岐後の結果は選択時に決まります。
-              {!!run.rules.psaLimit && "PSAの残り枠は他の参加者の操作で変わります。"}</small>
-          </details>}
-          {gameMode && distributionNotice}
-          {!archiveId && !!dueDice && <button disabled={busy || !!pending || !open} onClick={() => void act("sync")}>配布済みの{dueDice}個を受け取る</button>}
-          {pending && !busy && !archiveId && <div className={styles.notice}><p>前の操作の結果を確認できませんでした。</p>
-            <button type="button" disabled={busy} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button></div>}
-          {player.pending?.kind === "branch" && <div className={styles.notice}><h3>庭で道を選ぼう</h3><p>出目{player.lastDie}の残り{player.pending.steps}歩。選んだあとは同じターンを再開します。</p>
-            <button disabled={busy || !!pending || !open} onClick={() => void act("bridge")}>星の橋へ（塔を目指す）</button>
-            <button disabled={busy || !!pending || !open} onClick={() => void act("flower")}>巡る花壇へ（{run.rules.boardVersion === "quest-board-v3" ? "７つの花から星門を引く" : "星を集める"}）</button></div>}
-          {player.pending?.kind === "shortcut" && <div className={styles.notice}><h3>星渡りの抜け道が開きました</h3><p>最初の５回がすべて１か２。サイコロの追加消費なしで、庭の入口へ進めます。</p>
-            <button disabled={busy || !!pending || !open} onClick={() => void act("shortcut-use")}>抜け道を使って庭へ進む</button>
-            <button disabled={busy || !!pending || !open} onClick={() => void act("shortcut-skip")}>今回は見送る</button></div>}
         </div>
         </div>
           <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
@@ -431,7 +457,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       </>}
       {gameMode && runInformation}
       {!player && !rankingOnly && !selecting && !gameMode && <QuestBoard player={null} version={run?.rules.boardVersion ?? "quest-board-v3"} />}
-      {uid && !selecting && <QuestRanking key={`${run.id}:${player?.version ?? 0}`} run={run} archive={!!archiveId} />}
+      {uid && !selecting && <QuestRanking key={`${run.id}:${player?.version ?? 0}`} run={run} archive={!!archiveId} compact={gameMode} />}
       {run.summary && <section className={styles.panel}><h2>開催全体の星務報告</h2>
         <p>全参加者 {run.summary.total}人 ／ {run.rules.maxTurns}回使用 {run.summary.completed}人</p>
         <div className={styles.report}><table><thead><tr><th>グループ</th><th>全参加者</th><th>{run.rules.maxTurns}回使用者のみ</th></tr></thead><tbody>
@@ -441,8 +467,6 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         <p>第３舞台到達 {run.summary.stages["3"]}人 ／ 第４舞台到達 {run.summary.stages["4"]}人（途中で戻った方も含む到達実績）</p>
       </section>}
     </>}
-    {archiveId && <p className={styles.small}>選択中の開催回ID：{archiveId}</p>}
-    {!archiveId && uid && run && <p className={styles.small}>開催回ID：{run.id}。限定公開の回は、このIDを控えてアーカイブから選択できます。</p>}
     {!loading && error && <button disabled={busy} onClick={() => void operation(reload)}>再読み込み</button>}
   </main>;
 }

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
-const { initialQuestState, advanceQuest, updateQuestScore, questResult, releasedQuestDice, QUEST_BOARD } = require("../functions/lib/quest/engine");
+const { initialQuestState, advanceQuest, updateQuestScore, questResult, releasedQuestDice, questBoard, QUEST_BOARD } = require("../functions/lib/quest/engine");
 const { forecastQuest } = require("../functions/lib/quest/simulation");
 const { applyQuestPsa } = require("../functions/lib/quest/psa");
 const { rules } = require("../functions/test/quest-fixtures.cjs");
@@ -57,12 +57,14 @@ async function main() {
       let questReloadDelay = 0;
       let dueDice = 0;
       let nextDie = 6, psaReservedCount = 0;
+      let rankingOwnAbsent = false;
       let menuAccess = { mode: "admin", version: 0, allowed: true }, menuFails = false;
       const pendingDice = () => !player ? 0 : run.rules.distribution.mode === "admin" ? dueDice
         : Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, Date.now()) - player.normalGranted);
       function ranking(input) {
         const row = { id: player.publicId, displayName: player.displayName, tileId: player.tileId, score: player.score, used: player.used, level: player.level, rank: 1 };
-        return { items: input.cursor ? [{ ...row, id: "page-two", displayName: "続きの補佐役" }] : [row], own: row,
+        return { items: input.cursor ? [row, { ...row, id: "page-two", displayName: "続きの補佐役" }]
+          : rankingOwnAbsent ? [{ ...row, id: "other-player", displayName: "別の補佐役" }] : [row], own: row,
           nextCursor: input.cursor ? null : "page-one", stages: [1, 2, 3, 4].map(stage => ({ stage, count: stage === 3 ? 5 : 1 })) };
       }
       await context.route("**/*", async route => {
@@ -233,14 +235,19 @@ async function main() {
       assert.equal(requests.length, 0);
       player = initialPlayer;
       await page.reload();
-      await page.getByRole("heading", { name: "庭で道を選ぼう" }).waitFor();
+      await page.getByRole("heading", { name: "進む道を選ぶ" }).waitFor();
       assert.equal(await page.getByText(run.description, { exact: true }).isVisible(), false);
       const initialBoard = await page.locator('[class*="playArea"] [class*="board"]').boundingBox();
-      assert.ok(initialBoard.y < 450, `${name}: game board must be near the top on entry`);
+      assert.ok(initialBoard.y < 844, `${name}: map must follow the operation area`);
       const information = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: /^開催情報・参加条件$/ }) });
       assert.equal(await information.evaluate(element => element.open), false);
-      await page.getByText("次のサイコロは開催者の指定で配布されます。", { exact: true }).waitFor();
+      await page.getByText("現在：下位", { exact: true }).waitFor();
       const gradeCard = page.locator('[aria-label="星務評価"]');
+      const openGrade = async () => {
+        if (!(await gradeCard.evaluate(element => element.open))) await gradeCard.locator("summary").first().click();
+      };
+      assert.equal(await gradeCard.evaluate(element => element.open), false);
+      await openGrade();
       await gradeCard.getByText("現在の星務評価", { exact: true }).waitFor();
       await gradeCard.getByText("Lv.3／上限Lv.15", { exact: true }).waitFor();
       await gradeCard.getByText(/星ポイント 35／168/).waitFor();
@@ -254,7 +261,7 @@ async function main() {
       await page.locator("summary").filter({ hasText: "評価点の内訳" }).click();
       await page.getByRole("meter", { name: "実績の星務達成率" }).waitFor();
       await page.getByText("実績の評価点：46点", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).isEnabled(), false);
+      assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).count(), 0);
       dropResponse = true;
       await page.getByRole("button", { name: "巡る花壇へ（星を集める）", exact: true }).click();
       await page.getByRole("alert").filter({ hasText: "応答を受け取れませんでした" }).waitFor();
@@ -281,8 +288,8 @@ async function main() {
         if (width === 1280) {
           const gradeBounds = await gradeCard.boundingBox();
           const playBounds = await page.locator('[class*="playArea"]').boundingBox();
-          assert.ok(gradeBounds.x > playBounds.x && Math.abs(gradeBounds.y - playBounds.y) < 2,
-            "Desktop game and grade must be side by side at the top");
+          assert.ok(gradeBounds.y >= playBounds.y + playBounds.height,
+            "Star-duty details must follow the map and operations");
         }
       }
       run.rules = { ...rules, psaLimit: 2 };
@@ -291,7 +298,7 @@ async function main() {
       await page.reload();
       const preview = page.locator('[class*="dicePreview"]');
       const badges = page.locator('[class*="fragmentBadge"]');
-      await preview.getByText("次の出目で起きること", { exact: true }).waitFor();
+      await preview.getByText("全６面を見る", { exact: true }).waitFor();
       assert.equal(await preview.evaluate(element => element.open), false);
       await preview.locator("summary").click();
       assert.equal(await preview.locator("li").count(), 6);
@@ -305,9 +312,10 @@ async function main() {
       await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).click();
       await page.locator('[data-overlay="reward"]').getByText("PSAのかけら ＋1", { exact: true }).waitFor();
       await page.getByText("PSAのかけら 1／5", { exact: true }).waitFor();
-      assert.equal(await gradeCard.locator('[class*="fragmentCollection"] img').count(), 5);
-      assert.equal(await gradeCard.locator('[class*="fragmentCollection"] img[data-filled="true"]').count(), 1);
-      const fragmentContrast = await gradeCard.locator('[class*="psaPanel"]').evaluate(panel => {
+      const psaPanel = page.locator('[class*="questOperation"] [class*="psaPanel"]');
+      assert.equal(await psaPanel.locator('[class*="fragmentCollection"] img').count(), 5);
+      assert.equal(await psaPanel.locator('[class*="fragmentCollection"] img[data-filled="true"]').count(), 1);
+      const fragmentContrast = await psaPanel.evaluate(panel => {
         const luminance = color => {
           const values = color.match(/[\d.]+/g).slice(0, 3).map(value => Number(value) / 255)
             .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
@@ -364,6 +372,7 @@ async function main() {
       run.rules = rules; run.state = "published"; nextDie = 6; psaReservedCount = 0;
       player = createPlayer({ starPoints: 170 });
       await page.reload();
+      await openGrade();
       await gradeCard.getByText("Lv.15／上限Lv.15", { exact: true }).waitFor();
       await gradeCard.getByText(/星ポイント 170／168.*上限到達/).waitFor();
       assert.equal(await gradeCard.getByText(/レベルでも１つ上がる/).count(), 0);
@@ -372,29 +381,33 @@ async function main() {
       run.startsAt = Date.now() - hour + 5000; run.endsAt = Date.now() + 3 * hour;
       player = createPlayer({ used: 2, normalGranted: 2, version: 2 });
       await page.reload();
-      await page.getByText(/次のサイコロ付与：.*（2個・日本時間）/).waitFor();
-      assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).isEnabled(), false);
+      await page.getByText(/次のサイコロは.*（2個・日本時間）/).waitFor();
+      assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).count(), 0);
       const reloadCount = calls.filter(call => call.action === "getQuest").length;
-      await page.getByRole("button", { name: "配布済みの2個を受け取る", exact: true }).waitFor();
+      await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor();
       assert.equal(calls.filter(call => call.action === "getQuest").length, reloadCount, "Timed releases must appear without a reload");
       assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).isEnabled(), true);
-      await page.getByRole("button", { name: "配布済みの2個を受け取る", exact: true }).click();
-      await page.getByRole("button", { name: "配布済みの2個を受け取る", exact: true }).waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).click();
+      await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor({ state: "detached" });
+      await page.waitForFunction(key => !localStorage.getItem(key), `quest-request:${uid}:${run.id}`);
+      await page.waitForFunction(() => ![...document.querySelectorAll("button")].find(button => button.textContent === "星のサイコロを振る").disabled);
       assert.equal(player.normalGranted, 4);
       assert.equal(player.used, 2);
       run.startsAt = originalTimes.startsAt; run.endsAt = Date.now() + 48 * hour;
       run.rules = { ...rules, distribution: { ...rules.distribution, mode: "daily", dailyStartHourJst: 6 } };
-      player = createPlayer({ used: 1, normalGranted: 1 });
+      const dailyReleased = releasedQuestDice(run.rules, run.startsAt, run.endsAt, Date.now());
+      player = createPlayer({ used: dailyReleased, normalGranted: dailyReleased });
       await page.reload();
-      await page.getByText(/次のサイコロ付与：.*（1個・日本時間）/).waitFor();
+      await page.getByText(/次のサイコロは.*（1個・日本時間）/).waitFor();
       const scheduledAt = Date.now() + hour;
       run.rules = { ...rules, distribution: { ...rules.distribution, mode: "schedule",
         releaseAt: [run.startsAt, scheduledAt, scheduledAt, ...Array(11).fill(scheduledAt + hour)] } };
+      player = createPlayer({ used: 1, normalGranted: 1 });
       await page.reload();
-      await page.getByText(/次のサイコロ付与：.*（2個・日本時間）/).waitFor();
+      await page.getByText(/次のサイコロは.*（2個・日本時間）/).waitFor();
       run.endsAt = Date.now() - 1;
       await page.reload();
-      await page.getByText("この開催のサイコロ配布は終了しました。", { exact: true }).waitFor();
+      await page.getByText("結果を集計中", { exact: true }).waitFor();
       run.rules = rules; Object.assign(run, originalTimes);
       const die = page.locator('[class*="diceResult"] > span[aria-hidden="true"]');
       const board = page.locator('[class*="playArea"] [class*="board"]');
@@ -413,8 +426,14 @@ async function main() {
         assert.equal(await page.getByRole("button", { name: /^2 回廊/ }).getAttribute("aria-pressed"), "true");
         await page.locator('[data-overlay="dice"]').getByText("出目 6").waitFor();
         assert.equal((await die.textContent()).trim(), "6", `${name}: confirmed die must remain visible during movement`);
+        await page.locator('[data-moving="true"]').waitFor();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const movingBoard = await board.boundingBox(), movingDie = await die.boundingBox();
+        assert.ok(movingBoard.y >= 0 && movingBoard.y + movingBoard.height <= height, `${name}: map must fit during movement at ${width}×${height}`);
+        assert.ok(movingDie.y >= 0 && movingDie.y + movingDie.height <= height, `${name}: die must remain visible during movement at ${width}×${height}`);
         await page.locator('[class*="playFeedback"]').filter({ hasText: "出目 6" }).waitFor();
         assert.equal((await die.textContent()).trim(), "6", `${name}: confirmed die must not wait for reload`);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const bounds = await board.boundingBox();
         assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= height, `${name}: movement board outside ${width}x${height}: ${JSON.stringify(bounds)}`);
         assert.equal(await page.locator('button[aria-current="location"]').count(), 1);
@@ -457,10 +476,14 @@ async function main() {
       assert.equal(requests.length, before + 1);
       assert.equal(player.used, 6);
       assert.equal(player.pending.kind, "branch");
+      await page.getByRole("link", { name: "ランキングを見る", exact: true }).click();
       await page.getByLabel("比べる時点").selectOption("8");
       await page.getByRole("button", { name: "次の25人を見る" }).click();
       await page.getByText("続きの補佐役", { exact: false }).waitFor();
       assert.ok(calls.some(call => call.action === "listQuestProgress" && call.input.turn === 8 && call.input.cursor));
+      assert.equal(await page.locator("li").filter({ hasText: "（あなた）" }).count(), 1);
+      await page.goto(`${base}/quest/play/${run.id}`);
+      await page.getByRole("button", { name: "星の橋へ（塔を目指す）", exact: true }).waitFor();
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.getByRole("button", { name: "星の橋へ（塔を目指す）" }).click();
       await page.locator('[class*="playFeedback"]').filter({ hasText: "出目" }).waitFor();
@@ -488,13 +511,13 @@ async function main() {
       assert.equal(player.tileId, "s3-20");
       assert.equal(player.used, 1);
       assert.equal(await page.locator("button[data-kind][title]").count(), QUEST_BOARD.stages[2].tiles.length + 1);
-      assert.equal(await page.getByLabel("比べる時点").locator("option").count(), 4);
-      await page.getByText("1／3回", { exact: true }).waitFor();
+      await page.locator('[class*="operationCounts"]').getByText("1／3回", { exact: true }).waitFor();
       await page.locator('[data-overlay="stage"]').getByText("中間にランクアップ！", { exact: true }).waitFor();
       assert.equal(await gradeCard.locator('[aria-current="step"]').textContent(), "中間");
       await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
       player = createPlayer({ tileId: "s4-02", used: 2, starPoints: 60, normalGranted: 3 });
       await page.reload();
+      await openGrade();
       await gradeCard.getByText("次は", { exact: false }).waitFor();
       await gradeCard.getByText("○ 星見の塔・3マス目に到達", { exact: true }).waitFor();
       await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).click();
@@ -504,12 +527,14 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
       player.result = questResult(player, run.rules);
       await page.reload();
+      await openGrade();
       await gradeCard.getByText("最終グループ", { exact: true }).waitFor();
       assert.equal(await gradeCard.getByText(/暫定評価/).count(), 0);
       assert.equal(await gradeCard.getByText(/次は/).count(), 0);
       run.rules = rules;
       player = createPlayer({ used: 14, rescueUsed: true });
       await page.reload();
+      await openGrade();
       await gradeCard.getByText(/中間への補填を適用しています/).waitFor();
       assert.equal(await gradeCard.locator('[aria-current="step"]').textContent(), "中間");
       await page.getByText("0%", { exact: true }).waitFor();
@@ -526,6 +551,137 @@ async function main() {
       await page.getByText("現在表示できる開催はありません。", { exact: false }).waitFor();
       assert.equal(await page.evaluate(key => localStorage.getItem(key), `quest-request:${uid}:${run.id}`), null);
       runDeleted = false;
+      questReloadDelay = 0;
+      const showState = async (overrides = {}, ruleOverrides = {}, reservedCount = 0) => {
+        run.state = "published";
+        run.startsAt = Date.now() - 600000;
+        run.endsAt = Date.now() + 3600000;
+        run.rules = { ...rules, boardVersion: "quest-board-v3", psaLimit: 2, ...ruleOverrides };
+        player = createPlayer(overrides);
+        psaReservedCount = reservedCount;
+        dueDice = 0;
+        await page.goto(`${base}/quest/play/${run.id}`);
+        await page.locator('[class*="operationCounts"]').waitFor();
+      };
+      const highlights = page.getByRole("list", { name: "狙い目", exact: true });
+      const allFaces = page.locator('[class*="dicePreview"]');
+      for (const width of [360, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await showState({ starPoints: 11 });
+        await roll.waitFor();
+        await page.getByText("現在：下位", { exact: true }).waitFor();
+        await page.getByText("中間まであと52点", { exact: true }).waitFor();
+        assert.equal(await gradeCard.evaluate(element => element.open), false);
+        assert.equal(await allFaces.evaluate(element => element.open), false);
+        const entries = highlights.locator("li");
+        assert.ok(await entries.count() > 0 && await entries.count() <= 3);
+        assert.ok((await roll.boundingBox()).y + (await roll.boundingBox()).height < 844);
+        const lastHint = await entries.last().boundingBox();
+        assert.ok(lastHint.y + lastHint.height < 844, `${name}: targets and hints fit ${width}×844`);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.doesNotMatch(await page.locator("body").innerText(), /current-quest|s[1-4]-\d|s3-loop-|試算件数|20,000/);
+        await allFaces.locator("summary").click();
+        assert.equal(await allFaces.locator("li").count(), 6);
+        await allFaces.getByText(/PSA枠は先着/).waitFor();
+        const firstFace = await allFaces.locator("li").nth(0).boundingBox();
+        const secondFace = await allFaces.locator("li").nth(1).boundingBox();
+        assert.ok(secondFace.x > firstFace.x && Math.abs(secondFace.y - firstFace.y) < 2);
+        assert.ok(await allFaces.locator("li").nth(1).innerText().then(text => text.includes("PSAのかけら ＋1")));
+        nextDie = 2;
+        await roll.click();
+        await page.locator('[class*="playFeedback"]').getByText(/出目 2.*PSAのかけら/).waitFor();
+        assert.equal(player.psaFragments, 1);
+        assert.equal(player.level, 2);
+        assert.equal(await psaPanel.locator('img[data-filled="true"]').count(), 1);
+        await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
+      }
+      await showState({}, { psaLimit: 0 });
+      await allFaces.waitFor();
+      assert.equal(await highlights.count(), 0);
+      await showState({ normalGranted: 0 });
+      await page.getByText("次の配布をお待ちください。次のサイコロは開催者の指定で配布されます。", { exact: true }).waitFor();
+      assert.equal(await roll.count(), 0);
+      dueDice = 2;
+      await page.reload();
+      const receive = page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true });
+      await receive.waitFor();
+      assert.ok((await receive.boundingBox()).y < (await page.locator("[data-quest-map]").boundingBox()).y);
+      await showState({ psaFragments: 4 });
+      await highlights.getByText(/PSA枠を確保/).first().waitFor();
+      nextDie = 2;
+      await roll.click();
+      await psaPanel.getByText(/PSAチケット枠を確保済み/).waitFor();
+      assert.equal(player.psaReserved, true);
+      await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
+      await showState({ psaFragments: 4 }, {}, 2);
+      await psaPanel.getByText("チケット枠が埋まり、かけらの出現は終了しました。", { exact: true }).waitFor();
+      assert.equal(await highlights.getByText(/PSAのかけら|PSA枠を確保/).count(), 0);
+      await showState({ tileId: "s3-20", used: 12, starPoints: 60, reachedStages: [1, 2, 3], psaReserved: true }, {}, 1);
+      await highlights.getByText(/次の舞台.*PSA枠失効/).first().waitFor();
+      nextDie = 1;
+      await roll.click();
+      await psaPanel.getByText("第４ステージ到達により、かけら・チケット枠は失効しました。", { exact: true }).waitFor();
+      assert.equal(player.psaReserved, false);
+      assert.equal(player.psaFragments, 0);
+      await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
+      await showState({ used: 14, tileId: "s3-15", starPoints: 60, reachedStages: [1, 2, 3] });
+      await page.getByText("14回の旅を完了 · 現在は中間", { exact: true }).waitFor();
+      assert.equal(await roll.count(), 0);
+      assert.equal(await allFaces.count(), 0);
+      assert.doesNotMatch(await page.locator("body").innerText(), /次のサイコロは|ゴールまで最短あと/);
+      await showState({ used: 3, normalGranted: 3, tileId: "s3-05", pending: { kind: "branch", steps: 0 }, lastDie: 2 }, { maxTurns: 3 });
+      await page.getByRole("heading", { name: "進む道を選ぶ", exact: true }).waitFor();
+      assert.equal(await page.getByText(/3回の旅を完了/).count(), 0);
+      await page.getByRole("button", { name: "星の橋へ（塔を目指す）", exact: true }).click();
+      await page.getByText("3回の旅を完了 · 現在は下位", { exact: true }).waitFor();
+      assert.equal(player.used, 3);
+      assert.equal(player.pending, null);
+      assert.equal(await roll.count(), 0);
+      await page.getByRole("link", { name: "ランキングを見る", exact: true }).click();
+      await page.getByLabel("比べる時点").waitFor();
+      assert.equal(await page.getByLabel("比べる時点").locator("option").count(), 4);
+      await showState({ used: 5, normalGranted: 5, tileId: "s1-07", pending: { kind: "shortcut", steps: 0 },
+        originalRolls: [1, 2, 1, 2, 1], shortcut: "offered", starPoints: 7, lastDie: 1 }, { maxTurns: 5 });
+      await page.getByRole("button", { name: "抜け道を使って庭へ進む", exact: true }).waitFor();
+      assert.equal(await page.getByText(/5回の旅を完了/).count(), 0);
+      await page.getByRole("button", { name: "今回は見送る", exact: true }).click();
+      await page.getByText("5回の旅を完了 · 現在は下位", { exact: true }).waitFor();
+      assert.equal(player.used, 5);
+      assert.equal(player.pending, null);
+      await showState({ used: 10, tileId: questBoard("quest-board-v3").stages[3].tiles.find(tile => tile.kind === "finish").id,
+        starPoints: 24, reachedStages: [1, 2, 3, 4] });
+      await page.getByText("星見の塔に到着 · 現在は上位", { exact: true }).waitFor();
+      assert.equal(await roll.count(), 0);
+      assert.equal(await allFaces.count(), 0);
+      assert.doesNotMatch(await page.locator("body").innerText(), /ゴールまで最短あと/);
+      await showState({ used: 14, tileId: "s3-15", starPoints: 60, reachedStages: [1, 2, 3], psaFragments: 5, psaReserved: true }, {}, 1);
+      run.state = "settling";
+      await page.reload();
+      await page.getByText("結果を集計中", { exact: true }).waitFor();
+      await psaPanel.getByText("PSAチケット枠を確保済み · 結果確定後に付与", { exact: true }).waitFor();
+      assert.equal(await roll.count(), 0);
+      player.result = questResult(player, run.rules);
+      player.psaTicketIssued = true;
+      run.state = "archived";
+      await page.reload();
+      await page.getByText("最終グループ：中間", { exact: true }).waitFor();
+      const ticketLink = psaPanel.getByRole("link", { name: "何かのPSAガチャへ", exact: true });
+      await ticketLink.waitFor();
+      assert.equal(await ticketLink.getAttribute("href"), "/nanika-gacha");
+      assert.equal(await roll.count(), 0);
+      await showState({ tileId: "s3-loop-02", reachedStages: [1, 2, 3] });
+      rankingOwnAbsent = true;
+      await page.getByRole("link", { name: "ランキングを見る", exact: true }).click();
+      await page.getByRole("button", { name: "次の25人を見る", exact: true }).waitFor();
+      assert.equal(await page.locator("li").filter({ hasText: "（あなた）" }).count(), 1);
+      await page.getByText(/巡る花壇 3番/).first().waitFor();
+      assert.doesNotMatch(await page.locator("body").innerText(), /s3-loop-/);
+      await page.getByRole("button", { name: "次の25人を見る", exact: true }).click();
+      await page.getByText("続きの補佐役", { exact: false }).waitFor();
+      assert.equal(await page.locator("li").filter({ hasText: "（あなた）" }).count(), 1);
+      rankingOwnAbsent = false;
+      run.rules = rules;
+      player = createPlayer();
       const archiveCalls = calls.filter(call => call.action === "getQuest" && call.input.archive).length;
       await page.goto(`${base}/quest/archive`);
       await page.getByRole("button", { name: "この回の星務報告書を見る" }).waitFor();
@@ -747,7 +903,7 @@ async function main() {
       assert.ok(calls.some(call => call.action === "getQuest" && call.input.runId === run.id && !call.input.archive));
       assert.ok(calls.filter(call => call.action === "getQuest" && !call.input.archive)
         .every(call => !call.input.runId || [run.id, "not-current-quest"].includes(call.input.runId)));
-      console.log(`${name}: event selection/pinned game, top-of-page game/grade, collapsed descriptions, timed dice/date notices, interval settings, retry/reload, ranking/archive isolation and admin flow passed (mock services only)`);
+      console.log(`${name}: 360/390×844 operation/preview layout, six-face/confirmed outcomes, PSA reserve/loss/exhaustion, waiting/receipt, final-turn choices, 3/5/14-turn completion, actual goal grade, settling/final results, ranking deduplication/human positions, movement/retry/archive and admin flows passed (mock services only)`);
       await context.close();
     } finally { await browser.close(); }
   }
