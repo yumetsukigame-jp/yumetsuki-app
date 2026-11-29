@@ -70,6 +70,19 @@ test("paginates more than fifty prizes without omitting or duplicating records",
   assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, 61);
 });
 
+test("present candidates remain independent of PSA stock even before an event is published", async () => {
+  const query = parseNanikaCatalogQuery(new URLSearchParams("tier=present"));
+  const records = [
+    { id: "plush", tier: "present", state: "ready", name: "ぬいぐるみ", createdAt: 2 },
+    { id: "psa-card", tier: "psa", state: "ready", name: "PSA", createdAt: 3 },
+    { id: "held-present", tier: "present", state: "reserved", name: "選択待ち", createdAt: 4 },
+  ];
+  const page = await listNanikaPrizeCatalog(fixture(records).db, query);
+  assert.deepEqual(page.items, [{ id: "plush", tier: "present", name: "ぬいぐるみ", image: "/api/nanika-gacha/images/plush" }]);
+  await assert.rejects(listNanikaPrizeCatalog(fixture(records).db, { ...query, cursor: "psa-card" }),
+    (error: unknown) => error instanceof NanikaCatalogRequestError && error.status === 404);
+});
+
 test("supports a consumed pagination cursor but rejects missing and cross-category cursors", async () => {
   const records = [
     { id: "consumed", tier: "planet", state: "shipping", name: "Consumed", createdAt: 2 },

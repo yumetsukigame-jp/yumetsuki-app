@@ -68,7 +68,7 @@ export default function NanikaGachaPage() {
   return <NanikaFrame title="何かの景品ガチャ">
     <section className={styles.hero}>
       <h2>候補は見える。中身は抽選でお楽しみ。</h2>
-      <p>企画や購入で得た「何かのPSA」。その中身を、候補を見ながら抽選で決められます。</p>
+      <p>景品候補を見て、当選権利や挑戦権利で好きなガチャを引けます。</p>
       <Link href="/nanika-gacha/prizes" className={styles.prizeListLink}>景品候補を見る（ログイン不要）</Link>
     </section>
     {!uid && ready && <p>ガチャを引くには、<Link href="/login">ログイン</Link>してください。景品はログインせずに見られます。</p>}
@@ -93,6 +93,7 @@ export default function NanikaGachaPage() {
       return <section className={styles.card} key={slot.tier}>
         <Image src={`/nanika-gacha/thumbnails/${t.thumbnail}.webp`} alt="" width={1536} height={1024} className={styles.thumbnail} />
         <h2>{t.label}</h2>
+        {t.id === "present" && <p>未鑑定のポケモンカードやぬいぐるみ、玩具などが対象です。</p>}
         <p><strong>{!slot.visible ? "準備中" : slot.available < 1 ? "景品準備中" : "受付中"}</strong> · 景品候補：{slot.available}点</p>
         {slot.visible && <p className={styles.note}>公開日時：{slot.publishedAt == null ? "未記録" : formatJstDateTime(new Date(slot.publishedAt))}</p>}
         <p>ポイントで受け取る場合：<strong>{slot.exchangePoints === null ? "未設定" : `${slot.exchangePoints} pt`}</strong></p>

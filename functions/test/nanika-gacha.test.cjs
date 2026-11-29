@@ -791,3 +791,102 @@ test("own receipt lookup is private and settles an overdue prize on read", async
   assert.equal(response.receipt.automatic, true);
   assert.equal(data.get("users/alice").points, 120);
 });
+
+test("present is an independent slot using the existing prize inventory and tier-specific rights", async () => {
+  await fixture(1);
+  const initial = await call("listNanikaGacha", {}, "alice");
+  assert.deepEqual(initial.items.map(item => item.tier), ["psa", "satellite", "planet", "star", "present"]);
+  assert.deepEqual(initial.items.find(item => item.tier === "present"), {
+    tier: "present", fee: null, exchangePoints: null, visible: false, version: 0, roundId: null,
+    publishedAt: null, available: 0, remainingUses: 0, remainingRights: 0,
+  });
+  assert.equal(data.has("nanikaGachaSlots/present"), false, "Listing must not initialize or publish the category");
+  await assert.rejects(call("listNanikaGachaPrizes", { tier: "present" }), error => error.code === "not-found");
+
+  const input = await sharp({ create: { width: 600, height: 900, channels: 3, background: "#1c638a" } }).png().toBuffer();
+  await call("adminUploadNanikaImage", { tier: "present", id: "plush", name: "ぬいぐるみ", base64: input.toString("base64") });
+  assert.deepEqual((await call("adminListNanikaImages", { tier: "present", past: false })).items.map(item => item.id), ["plush"]);
+  await call("adminSaveNanikaGacha", { tier: "present", version: 0, fee: 10, exchangePoints: 30, visible: true, xAccounts: [] });
+  data.set("nanikaGachaRights/alice", { uid: "alice", psa: 1 });
+  const roundId = data.get("nanikaGachaSlots/present").roundId;
+  await assert.rejects(draw(roundId, "wrong-right", "alice", { tier: "present", useRight: true, fee: 0 }),
+    error => error.code === "permission-denied");
+  data.set("rewards/present-right", { name: "プレゼント権利", cost: 30, stock: 1, nanikaTier: "present" });
+  const grant = { rewardId: "present-right", requestId: "present-grant", cost: 30, participantUid: "alice", confirmed: true, nanikaTier: "present" };
+  await callFulfillment("redeemReward", grant);
+  await callFulfillment("redeemReward", grant);
+  assert.equal(data.get("users/alice").points, 70);
+  assert.equal(data.get("nanikaGachaRights/alice").present, 1);
+  assert.deepEqual((await call("adminListNanikaRights", { tier: "present" })).items.map(item => item.uid), ["alice"]);
+  assert.deepEqual((await call("listNanikaGachaPrizes", { tier: "present" })).items.map(item => item.id), ["plush"]);
+  const { receipt } = await draw(roundId, "draw-present", "alice", { tier: "present", useRight: true, fee: 0 });
+  assert.equal(receipt.tier, "present");
+  assert.equal(receipt.name, "ぬいぐるみ");
+  assert.equal(data.get("nanikaGachaRights/alice").present, 0);
+  assert.equal(data.get("nanikaGachaRights/alice").psa, 1);
+  assert.equal(data.get("nanikaGachaInventory/psa").available, 1);
+  assert.equal(data.get("nanikaGachaInventory/present").available, 0);
+  assert.equal(data.get("users/alice").points, 70);
+  assert.equal((await call("getNanikaGachaReceipt", { id: receipt.id }, "alice")).receipt.tier, "present");
+  assert.equal((await call("getNanikaGachaHistory", {}, "alice")).items[0].tier, "present");
+  await assert.rejects(call("claimNanikaGacha", { id: receipt.id, choice: "points", confirmed: true }, "bob"),
+    error => error.code === "permission-denied");
+  await call("claimNanikaGacha", { id: receipt.id, choice: "points", confirmed: true }, "alice");
+  await call("claimNanikaGacha", { id: receipt.id, choice: "points", confirmed: true }, "alice");
+  assert.equal(data.get("users/alice").points, 100);
+  assert.equal(data.get("nanikaGachaInventory/present").available, 1);
+  assert.equal(data.get("nanikaGachaInventory/psa").available, 1);
+  assert.equal(data.get("nanikaGachaRights/alice").present, 0, "Point settlement must not restore a consumed right");
+});
+
+test("present challenge uses only its own event allowance and shipping keeps other inventories and rights unchanged", async () => {
+  await fixture(1);
+  const psaBefore = copy(data.get("nanikaGachaSlots/psa"));
+  await call("adminMoveNanikaImage", { id: "image0", fromTier: "psa", tier: "present", confirmed: true });
+  assert.equal(data.get("nanikaGachaInventory/psa").available, 0);
+  assert.equal(data.get("nanikaGachaInventory/present").available, 1);
+  await call("adminSaveNanikaGacha", { tier: "present", version: 0, fee: 10, exchangePoints: 30, visible: false, xAccounts: [] });
+  const roundId = data.get("nanikaGachaSlots/present").roundId;
+  await assert.rejects(draw(roundId, "unpublished-present", "alice", { tier: "present" }));
+  await call("adminSaveNanikaGacha", { tier: "present", version: 1, fee: 10, exchangePoints: 30, visible: true, xAccounts: [] });
+  await assert.rejects(draw(roundId, "psa-challenge-only", "alice", { tier: "present" }),
+    error => error.code === "permission-denied");
+  await call("adminSaveNanikaGacha", { tier: "present", version: 2, fee: 10, exchangePoints: 30, visible: true, xAccounts: ["@alice"] });
+  data.set("nanikaGachaRights/alice", { uid: "alice", psa: 2, present: 1 });
+  const { receipt } = await draw(roundId, "present-challenge", "alice", { tier: "present" });
+  assert.equal(receipt.usedRight, false);
+  assert.equal(receipt.fee, 10);
+  assert.equal(data.get("users/alice").points, 90);
+  assert.deepEqual(data.get("nanikaGachaRights/alice"), { uid: "alice", psa: 2, present: 1 });
+  assert.deepEqual(data.get("nanikaGachaSlots/psa"), psaBefore);
+  assert.deepEqual(data.get("nanikaGachaSlots/present").xAccounts, []);
+  await call("claimNanikaGacha", { id: receipt.id, choice: "shipping", confirmed: true }, "alice");
+  await call("claimNanikaGacha", { id: receipt.id, choice: "shipping", confirmed: true }, "alice");
+  assert.equal(data.get(`shippingPending/${receipt.id}`).name, "景品0");
+  assert.equal(data.get(`shippingPending/${receipt.id}`).nanikaImageId, "image0");
+  assert.equal(data.get("nanikaGachaImages/image0").tier, "present");
+  assert.equal(data.get("nanikaGachaImages/image0").state, "shipping");
+  assert.equal(data.get("users/alice").points, 90);
+  assert.equal(data.get("nanikaGachaInventory/present").available, 0);
+  assert.equal((await call("getNanikaGachaHistory", {}, "alice")).items[0].choice, "shipping");
+});
+
+test("ordinary present prizes grant present rights without changing PSA rights or creating shipment requests", async () => {
+  await fixture(0);
+  const { code } = await legacyGacha.createGachaCode.run({
+    title: "プレゼント権利", mode: "count", resetType: "none", publicFlags: [],
+    point: { cost: 0, maxPerUser: 10 },
+    frames: [{ label: "WIN", rewardMin: 20, rewardMax: 20, maxCount: 2, nanikaTier: "present" }],
+  }, ctx("admin"));
+  assert.equal(data.get(`gachaCodes/${code}`).frames[0].nanikaTier, "present");
+  data.set("nanikaGachaRights/alice", { uid: "alice", psa: 1 });
+  const result = await legacyGacha.useGachaCode.run({ code }, ctx("alice"));
+  assert.equal(result.nanikaTier, "present");
+  const claim = { resultId: result.resultId, choice: "shipping", participantUid: "alice", confirmed: true };
+  const response = await callFulfillment("claimGachaShipping", claim);
+  await callFulfillment("claimGachaShipping", claim);
+  assert.equal(response.nanikaTier, "present");
+  assert.equal(data.get("nanikaGachaRights/alice").present, 1);
+  assert.equal(data.get("nanikaGachaRights/alice").psa, 1);
+  assert.equal([...data.keys()].some(key => key.startsWith("shippingPending/") || key.startsWith("selectedRewards/")), false);
+});

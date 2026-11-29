@@ -1,16 +1,17 @@
 import Link from "next/link";
+import { NANIKA_TIERS } from "@/functions/src/nanikaGachaTypes";
 import { NanikaFrame } from "@/components/nanika-gacha/NanikaCommon";
 import styles from "@/components/nanika-gacha/nanika.module.css";
 
 export default function NanikaGuide() {
   return <NanikaFrame title="何かの景品ガチャ：遊び方">
     <section className={styles.hero}><h2>候補は見える。中身は抽選でお楽しみ。</h2>
-      <p>企画や購入で得た「何かのPSA」。その中身を、候補を見ながら抽選で決められます。</p>
+      <p>景品候補を見て、持っている権利でガチャを引けます。プレゼントガチャでは、未鑑定のポケモンカードやぬいぐるみ、玩具などが登場します。</p>
       <Link href="/nanika-gacha/prizes" className={styles.prizeListLink}>景品候補を見る（ログイン不要）</Link>
     </section>
     <section className={styles.card}><h2>景品を見て、権利を選んで、引く</h2>
       <ol className={styles.steps}>
-        <li>4種類のガチャから、気になる景品候補を見つけます。</li>
+        <li>{NANIKA_TIERS.length}種類のガチャから、気になる景品候補を見つけます。</li>
         <li>受付中のガチャで「当選権利で引く」または「挑戦権利で引く」を選びます。</li>
         <li>使う権利・消費ポイント・受取ポイント・72時間の条件を確認して引きます。</li>
         <li>抽選で決まった景品を、発送またはポイントで受け取ります。</li>

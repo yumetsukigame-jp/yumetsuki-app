@@ -28,19 +28,20 @@ test("identifies Nanika shipping even in old history records without a preserved
   assert.equal(isNanikaShipping({ image: null }), false);
 });
 
-test("reward image choices include four existing Nanika thumbnails, retain ordinary images and deduplicate metadata", () => {
-  const thumbnail = "/nanika-gacha/thumbnails/01-nanika-psa-yumetsuki-v2.webp";
+test("reward image choices include present after existing thumbnails, retain ordinary images and deduplicate metadata", () => {
+  const thumbnail = "/nanika-gacha/thumbnails/05-nanika-present-yumetsuki.webp";
   const markup = renderToStaticMarkup(createElement(RewardImageSelect, {
     images: [{ url: "/rewards/item.webp", prefix: "通常商品" }, { url: thumbnail, prefix: "重複" }],
     value: thumbnail, onChange: () => {},
   }));
-  assert.equal((markup.match(/<button /g) || []).length, 5);
+  assert.equal((markup.match(/<button /g) || []).length, 6);
   assert.match(markup, /通常商品を選択/);
-  for (const name of ["何かのPSAガチャ", "衛星級", "惑星級", "恒星級"]) assert.ok(markup.includes(name));
+  for (const name of ["何かのPSAガチャ", "衛星級", "惑星級", "恒星級", "何かのプレゼントガチャ"]) assert.ok(markup.includes(name));
+  assert.ok(markup.indexOf("恒星級") < markup.indexOf("何かのプレゼントガチャ"));
   assert.equal((markup.match(/aria-pressed="true"/g) || []).length, 1);
   assert.ok(markup.includes(`src="${thumbnail}"`));
   const empty = renderToStaticMarkup(createElement(RewardImageSelect, { images: [], value: "", onChange: () => {} }));
-  assert.equal((empty.match(/<button /g) || []).length, 4);
+  assert.equal((empty.match(/<button /g) || []).length, 5);
 });
 
 test("shipping displays no extra charge rather than mislabeling the prize's receive-points value as a cost", () => {

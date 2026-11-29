@@ -7,13 +7,13 @@ import styles from "./catalog.module.css";
 
 export const metadata: Metadata = {
   title: "何かの景品ガチャの景品一覧｜ゆめつきの書斎",
-  description: "何かのPSAガチャと衛星級・惑星級・恒星級の景品を、ログインせずにカテゴリーごとに確認できます。",
+  description: "何かのPSAガチャ、プレゼントガチャ、PSA10の３カテゴリの景品候補を、ログインせずに確認できます。",
 };
 
 export default function NanikaPrizeCatalogPage() {
   return <NanikaFrame title="何かの景品ガチャ：景品一覧">
     <div className={styles.intro}>
-      <p className={styles.eyebrow}>4つのカテゴリー、気になる景品を探してみよう。</p>
+      <p className={styles.eyebrow}>{NANIKA_TIERS.length}つのカテゴリー、気になる景品を探してみよう。</p>
       <p>ログインせずに景品の画像と名称をご覧いただけます。画像を押すと拡大できます。</p>
       <p>開催前でも景品候補を見られます。引くときは、受付中のガチャで当選権利または挑戦権利を使ってください。ほかの方が受取方法を選んでいる景品や、発送が決まった景品は候補に含まれません。</p>
     </div>

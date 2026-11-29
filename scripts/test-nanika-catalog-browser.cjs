@@ -53,11 +53,13 @@ async function run() {
       await page.goto(`${base}/nanika-gacha/guide`);
       await page.getByRole("link", { name: "景品候補を見る（ログイン不要）" }).click();
       await page.getByRole("heading", { name: "何かの景品ガチャ：景品一覧", exact: true }).waitFor();
-      assert.equal(await page.locator('section[id^="prizes-"]').count(), 4);
+      assert.equal(await page.locator('section[id^="prizes-"]').count(), 5);
+      assert.deepEqual(await page.locator('section[id^="prizes-"]').evaluateAll(sections => sections.map(section => section.id)),
+        ["prizes-psa", "prizes-satellite", "prizes-planet", "prizes-star", "prizes-present"]);
       const psa = page.locator("#prizes-psa"), satellite = page.locator("#prizes-satellite");
       const planet = page.locator("#prizes-planet"), star = page.locator("#prizes-star");
       await psa.getByRole("button", { name: "psa景品0を拡大", exact: true }).waitFor();
-      assert.deepEqual([...new Set(catalogueRequests.map(url => url.searchParams.get("tier")))].sort(), ["planet", "psa", "satellite", "star"]);
+      assert.deepEqual([...new Set(catalogueRequests.map(url => url.searchParams.get("tier")))].sort(), ["planet", "present", "psa", "satellite", "star"]);
       assert.equal(await psa.locator("li").count(), 50);
       await satellite.getByRole("alert").waitFor();
       await star.getByText("ただいま景品を準備しています。").waitFor();
@@ -68,6 +70,10 @@ async function run() {
       await dialog.getByRole("heading", { name: "psa景品0", exact: true }).waitFor();
       await page.waitForFunction(() => document.querySelector('dialog img')?.complete);
       assert.ok(imageRequests.some(url => url.pathname.endsWith("/psa-0") && url.searchParams.get("size") === "full"));
+      await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
+      await page.locator("#prizes-present").getByRole("button", { name: "present景品0を拡大", exact: true }).click();
+      await dialog.getByRole("heading", { name: "present景品0", exact: true }).waitFor();
+      assert.equal(await dialog.getAttribute("aria-labelledby"), "nanika-prize-name-present");
       await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
       await psa.getByRole("button", { name: "何かのPSAガチャの次の50件を表示", exact: true }).click();
       await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).waitFor();
