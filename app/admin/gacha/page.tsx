@@ -2,15 +2,18 @@
 
 import type { DocumentData } from "firebase/firestore";
 
-import { useState, useEffect } from "react";
+import { Suspense, useState, useEffect } from "react";
+import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { httpsCallable } from "firebase/functions";
 import { functions, db, storage } from "@/firebase";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { getDownloadURL, ref } from "firebase/storage";
 import { parseJstDateTime } from "@/app/lib/dateTime";
-import { GACHA_ANIMATION_LEVELS, frameAnimationLevel, type GachaAnimationLevel } from "@/functions/src/gachaAnimation";
+import { GACHA_ANIMATION_LEVELS, frameAnimationLevel } from "@/functions/src/gachaAnimation";
 import RewardDeliverySelect from "@/components/nanika-gacha/RewardDeliverySelect";
-import { NANIKA_TIERS, type NanikaTier } from "@/functions/src/nanikaGachaTypes";
+import { NANIKA_TIERS } from "@/functions/src/nanikaGachaTypes";
+import { gachaCopyValues, type Mode, type ResetType, type PublicFlag, type FrameInput } from "@/app/lib/gachaCopy";
 import styles from "./gacha-create.module.css";
 import {
   GACHA_EVENT_FOLDER,
@@ -20,34 +23,28 @@ import {
   isRegularGachaFolder,
 } from "@/app/lib/imageFolders";
 
-type Mode = "count" | "prob";
-type ResetType = "none" | "daily" | "x_account";
-
-type PublicFlag =
-  | "public"
-  | "limited"
-  | "subscriber"
-  | "nibuichi_winner"
-  | "x_account_match"
-  | "featured";
-
-type FrameInput = {
-  label: string;
-  animationLevel?: GachaAnimationLevel;
-  maxCount: number | "";
-  probability: number | "";
-  rewardMin: number | "";
-  rewardMax: number | "";
-  shippingEnabled: boolean;
-  nanikaTier?: NanikaTier | null;
-};
-
 type GachaImage = {
   url: string;
   folder: string;
 };
 
 export default function GachaCreatePage() {
+  return (
+    <Suspense fallback={<p>ガチャ作成画面を読み込み中…</p>}>
+      <GachaCreateWithSource />
+    </Suspense>
+  );
+}
+
+function GachaCreateWithSource() {
+  const searchParams = useSearchParams();
+  const copyFrom = searchParams.get("copyFrom");
+  return <GachaCreateForm key={copyFrom ?? ""} copyFrom={copyFrom} />;
+}
+
+function GachaCreateForm({ copyFrom }: { copyFrom: string | null }) {
+  const [loadedCopyFrom, setLoadedCopyFrom] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [mode, setMode] = useState<Mode>("count");
@@ -73,6 +70,37 @@ export default function GachaCreatePage() {
 
   const [loading, setLoading] = useState(false);
   const [createdCode, setCreatedCode] = useState("");
+
+  useEffect(() => {
+    if (!copyFrom) return;
+    let cancelled = false;
+    const loadCopy = async () => {
+      try {
+        if (copyFrom.includes("/")) throw new Error("コピー元の指定が不正です");
+        const snapshot = await getDoc(doc(db, "gachaCodes", copyFrom));
+        if (!snapshot.exists()) throw new Error("コピー元のガチャが見つかりません");
+        const values = gachaCopyValues(snapshot.data());
+        if (cancelled) return;
+        setTitle(values.title);
+        setDescription(values.description);
+        setMode(values.mode);
+        setResetType(values.resetType);
+        setTotalCount(values.totalCount);
+        setFrames(values.frames);
+        setCost(values.cost);
+        setMaxPerUser(values.maxPerUser);
+        setExpiresAt(values.expiresAt);
+        setPublicFlags(values.publicFlags);
+        setXAccountText(values.xAccountText);
+        setThumbnail(values.thumbnail);
+        setLoadedCopyFrom(copyFrom);
+      } catch (error) {
+        if (!cancelled) setCopyError(error instanceof Error ? error.message : "コピー元を読み込めませんでした");
+      }
+    };
+    void loadCopy();
+    return () => { cancelled = true; };
+  }, [copyFrom]);
 
   const loadGachaImages = async (folders: string[]) => {
     const imageQuery =
@@ -314,9 +342,28 @@ export default function GachaCreatePage() {
     setLoading(false);
   };
 
+  if (copyFrom && (copyError || loadedCopyFrom !== copyFrom)) {
+    return (
+      <div className={styles.page}>
+        <h1 className={styles.title}>🎰 ガチャ作成（コピー）</h1>
+        {copyError ? (
+          <div role="alert">
+            <p>{copyError}</p>
+            <Link href="/admin/gacha/manage">ガチャ管理へ戻る</Link>
+          </div>
+        ) : <p role="status">コピー元の設定を読み込み中…</p>}
+      </div>
+    );
+  }
+
   return (
     <div className={styles.page}>
       <h1 className={styles.title}>🎰 ガチャ作成</h1>
+      {copyFrom && (
+        <p className={styles.hint}>
+          コピー元の設定を入力しました。使用回数・抽選結果は引き継ぎません。内容と締切日時を確認し、作成ボタンで新規登録してください。
+        </p>
+      )}
 
       <div className={styles.form}>
         <label className={styles.field}>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { db, functions } from "@/firebase";
 import {
   collection,
@@ -769,12 +770,12 @@ function GachaItem({
 
             <hr style={{ margin: "16px 0" }} />
 
-            <button
-              onClick={() => navigator.clipboard.writeText(codeData.code ?? "")}
+            <Link
+              href={`/admin/gacha?copyFrom=${encodeURIComponent(codeData.id)}`}
               style={btnBlue}
             >
               コピー
-            </button>
+            </Link>
 
             <button
               onClick={() => updateGacha(codeData)}

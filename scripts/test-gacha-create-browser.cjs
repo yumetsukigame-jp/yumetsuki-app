@@ -50,6 +50,27 @@ async function run() {
               { url: imageUrl, folder: "gacha/regular" },
               { url: imageUrl + "?event", folder: "gacha/event" },
             ];
+            window.mockGachaSource = {
+              id: "copy-source", code: "OLD-CODE", title: "コピー元のガチャ", description: "コピー元の説明",
+              mode: "count", resetType: "daily", totalCount: 10, point: { cost: 25, maxPerUser: 3 },
+              publicFlags: ["limited", "featured"], thumbnail: imageUrl, xAccountList: ["@copied"],
+              expiresAt: { toDate: () => new Date("2026-12-31T14:59:00Z") },
+              frames: [
+                { label: "コピー枠A", animationLevel: "top", maxCount: 2, probability: 0.07, rewardMin: 10, rewardMax: 20, nanikaTier: "present", usedCount: 1 },
+                { label: "コピー枠B", maxCount: 8, probability: 0.93, rewardMin: 1, rewardMax: 2, shippingEnabled: true, usedCount: 5 },
+              ],
+            };
+            window.mockGachaGetDocs = async query => ({
+              docs: query._query.path.canonicalString() === "gachaCodes"
+                ? [{ id: "copy-source", data: () => window.mockGachaSource }] : [],
+            });
+            window.mockGachaCopy = async id => {
+              await new Promise(resolve => setTimeout(resolve, 60));
+              if (id === "failed") throw new Error("コピー元の読込エラー");
+              return { exists: () => id !== "missing", data: () => ({
+                ...window.mockGachaSource, mode: id === "prob-source" ? "probability" : "count",
+              }) };
+            };
             const open = indexedDB.open("firebaseLocalStorageDb", 1);
             open.onupgradeneeded = () => open.result.createObjectStore("firebaseLocalStorage", { keyPath: "fbase_key" });
             open.onsuccess = () => {
@@ -79,7 +100,17 @@ async function run() {
                 const response = await route.fetch(), text = await response.text();
                 const loader = text.match(/([\w$]+)=async ([\w$]+)=>\{let [\w$]+=1===\2\.length\?[\s\S]*?"imageMeta"[\s\S]*?\.filter\([\s\S]*?\)\};/);
                 assert.ok(loader, "Image loader fixture needs updating");
-                return route.fulfill({ response, body: text.replace(loader[0], `${loader[1]}=async folders=>window.mockGachaImages.filter(image=>folders.includes(image.folder));`) });
+                const copyRead = /await \(0,[\w$]+\.[\w$]+\)\(\(0,[\w$]+\.[\w$]+\)\([\w$]+\.db,"gachaCodes",([\w$]+)\)\)/;
+                assert.ok(copyRead.test(text), "Copy document fixture needs updating");
+                return route.fulfill({ response, body: text
+                  .replace(loader[0], `${loader[1]}=async folders=>window.mockGachaImages.filter(image=>folders.includes(image.folder));`)
+                  .replace(copyRead, "await window.mockGachaCopy($1)") });
+              }
+              if (/\/chunks\/app\/admin\/gacha\/manage\/page-[^/]+\.js$/.test(url.pathname)) {
+                const response = await route.fetch(), text = await response.text();
+                const read = text.match(/await (\(0,[\w$]+\.[\w$]+\))\([\w$]+\)\)\.docs\.map/);
+                assert.ok(read, "Management list fixture needs updating");
+                return route.fulfill({ response, body: text.replaceAll(`${read[1]}(`, "window.mockGachaGetDocs(") });
               }
               if (url.pathname.startsWith("/mock-gacha-image/")) return route.fulfill({
                 contentType: "image/png", body: fs.readFileSync(path.join(root, "public/menu/thumbnails/nanika-gacha.png")),
@@ -154,6 +185,45 @@ async function run() {
           await page.getByRole("button", { name: "＋ 枠を追加" }).click();
           await page.getByRole("region", { name: "枠 3（最後の枠）" }).waitFor();
           await checkLayout(page);
+
+          await page.goto(`${base}/admin/gacha/manage`);
+          await page.getByRole("heading", { name: "コピー元のガチャ", exact: true }).click();
+          const copyLink = page.getByRole("link", { name: "コピー", exact: true });
+          assert.equal(await copyLink.getAttribute("href"), "/admin/gacha?copyFrom=copy-source");
+          await copyLink.click();
+          await page.getByText("コピー元の設定を入力しました。", { exact: false }).waitFor();
+          assert.equal(requests.length, 2, "Copy must not create a gacha before confirmation");
+          assert.equal(await page.getByLabel("ガチャタイトル", { exact: true }).inputValue(), "コピー元のガチャ");
+          assert.equal(await page.getByPlaceholder("ガチャの説明文（任意）", { exact: true }).inputValue(), "コピー元の説明");
+          assert.equal(await page.getByLabel("総数", { exact: true }).inputValue(), "10");
+          assert.equal(await page.getByLabel("消費ポイント", { exact: true }).inputValue(), "25");
+          assert.equal(await page.getByLabel("上限回数", { exact: true }).inputValue(), "3");
+          assert.equal(await page.getByLabel("締切日時（日本時間・JST）", { exact: true }).inputValue(), "2026-12-31T23:59");
+          assert.equal(await page.getByLabel("限定公開", { exact: true }).isChecked(), true);
+          assert.equal(await page.getByLabel("全体公開", { exact: true }).isChecked(), false);
+          assert.equal(await page.getByLabel("デイリー（毎日6時）", { exact: true }).isChecked(), true);
+          const copiedFirst = page.getByRole("region", { name: "枠 1", exact: true });
+          assert.equal(await copiedFirst.getByLabel("上限数", { exact: true }).inputValue(), "2", "Copy original counts, not remaining stock");
+          assert.equal(await copiedFirst.getByRole("combobox", { name: "景品の受取内容", exact: true }).inputValue(), "present");
+          await page.getByLabel("ガチャタイトル", { exact: true }).fill("コピーから新規作成");
+          await page.getByRole("button", { name: "ガチャを作成する", exact: true }).click();
+          await page.getByText("作成されたコード：").waitFor();
+          assert.equal(requests.length, 3);
+          assert.equal(requests[2].title, "コピーから新規作成");
+          assert.equal(requests[2].frames[0].maxCount, 2);
+          assert.equal(requests[2].frames[0].nanikaTier, "present");
+          assert.ok(requests[2].frames.every(frame => !("usedCount" in frame)));
+          assert.ok(!("id" in requests[2]) && !("code" in requests[2]));
+          await page.goto(`${base}/admin/gacha?copyFrom=prob-source`);
+          await page.getByText("コピー元の設定を入力しました。", { exact: false }).waitFor();
+          assert.equal(await page.getByLabel("確率方式", { exact: true }).isChecked(), true);
+          assert.equal(await page.getByRole("region", { name: "枠 1", exact: true }).getByLabel("確率（%）", { exact: true }).inputValue(), "7");
+          for (const id of ["missing", "failed"]) {
+            await page.goto(`${base}/admin/gacha?copyFrom=${id}`);
+            await page.getByRole("alert").filter({ hasText: "ガチャ管理へ戻る" }).waitFor();
+            assert.equal(await page.getByRole("button", { name: "ガチャを作成する", exact: true }).count(), 0);
+          }
+          assert.equal(requests.length, 3);
           assert.deepEqual(errors, []);
           if (process.env.GACHA_CREATE_TEST_ARTIFACTS && width === 390) {
             await fs.promises.mkdir(process.env.GACHA_CREATE_TEST_ARTIFACTS, { recursive: true });
