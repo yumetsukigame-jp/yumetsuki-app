@@ -29,6 +29,9 @@ export default function NanikaGachaPage() {
   const [serverOffset, setServerOffset] = useState(0);
   const [points, setPoints] = useState<number | null>(null);
   const guard = useRef(false);
+  const confirmationDialog = useRef<HTMLDialogElement>(null);
+  const confirmationHeading = useRef<HTMLHeadingElement>(null);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
   const load = useCallback(async () => {
     if (!ready) return;
     setLoading(true);
@@ -45,6 +48,12 @@ export default function NanikaGachaPage() {
   const updateReceipt = useCallback((next: NanikaReceipt) => { setReceipt(next); void load(); }, [load]);
   const finishAnimation = useCallback(() => setAnimating(false), []);
   useEffect(() => { void Promise.resolve().then(() => load()); }, [load]);
+  useEffect(() => {
+    if (selected && uid && selectedOwner === uid && !confirmationDialog.current?.open) {
+      confirmationDialog.current?.showModal();
+      confirmationHeading.current?.focus({ preventScroll: true });
+    }
+  }, [selected, selectedOwner, uid]);
   async function draw() {
     if (!selected || !uid || selectedOwner !== uid || !agree || !selected.roundId || selected.fee === null || selected.exchangePoints === null || guard.current) return;
     if (nanikaDrawBlockReason(selected, useRight, points)) return;
@@ -72,7 +81,7 @@ export default function NanikaGachaPage() {
       <Link href="/nanika-gacha/prizes" className={styles.prizeListLink}>景品候補を見る（ログイン不要）</Link>
     </section>
     {!uid && ready && <p>ガチャを引くには、<Link href="/login">ログイン</Link>してください。景品はログインせずに見られます。</p>}
-    {error && <p role="alert" className={styles.error}>{error}</p>}
+    {error && !(selected && uid && selectedOwner === uid) && <p role="alert" className={styles.error}>{error}</p>}
     <button type="button" disabled={loading || busy} onClick={() => { setError(""); setSelected(null); setAgree(false); void load(); }}>最新の状態に更新</button>
     {loading && <p role="status">ガチャの情報を読み込んでいます…</p>}
     {uid && !loading && itemsOwner === uid && <section className={styles.card}>
@@ -102,29 +111,35 @@ export default function NanikaGachaPage() {
           <p>当選権利：<strong>{own ? `${slot.remainingRights}回分` : "ログインして確認"}</strong></p>
           <p>追加で使うポイント：<strong>0 pt</strong></p>
           <button type="button" disabled={!own || loading || busy || Boolean(winningReason) || animating}
-            onClick={() => { setSelected(slot); setSelectedOwner(uid); setUseRight(true); setAgree(false); }}>当選権利で引く</button>
+            onClick={event => { returnFocus.current = event.currentTarget; setSelected(slot); setSelectedOwner(uid); setUseRight(true); setAgree(false); setError(""); }}>当選権利で引く</button>
           {own && winningReason && <p className={styles.note}>{winningReason}</p>}
         </div>
         <div className={styles.rightOption}>
           <p>挑戦権利：<strong>{own ? `${slot.remainingUses}回分` : "ログインして確認"}</strong></p>
           <p>消費ポイント：<strong>{slot.fee === null ? "未設定" : `${slot.fee} pt`}</strong></p>
           <button type="button" disabled={!own || loading || busy || Boolean(challengeReason) || animating}
-            onClick={() => { setSelected(slot); setSelectedOwner(uid); setUseRight(false); setAgree(false); }}>挑戦権利で引く</button>
+            onClick={event => { returnFocus.current = event.currentTarget; setSelected(slot); setSelectedOwner(uid); setUseRight(false); setAgree(false); setError(""); }}>挑戦権利で引く</button>
           {own && challengeReason && <p className={styles.note}>{challengeReason}</p>}
         </div>
       </section>;
     })}</div>
-    {selected && uid && selectedOwner === uid && <section className={styles.warning} aria-label="抽選前の確認">
-      <h2>{NANIKA_TIERS.find(t => t.id === selected.tier)?.label}：抽選前の確認</h2>
+    {selected && uid && selectedOwner === uid && <dialog ref={confirmationDialog} className={styles.drawDialog}
+      aria-labelledby="nanika-draw-heading"
+      onCancel={event => { event.preventDefault(); if (!busy) confirmationDialog.current?.close(); }}
+      onClose={() => { setSelected(null); setAgree(false); returnFocus.current?.focus({ preventScroll: true }); }}>
+      <section className={styles.warning} aria-label="抽選前の確認">
+      <h2 id="nanika-draw-heading" ref={confirmationHeading} tabIndex={-1}>{NANIKA_TIERS.find(t => t.id === selected.tier)?.label}：抽選前の確認</h2>
       <p>使う権利：<strong>{useRight ? "当選権利" : "挑戦権利"} 1回分</strong></p>
       <p>消費ポイント：<strong>{nanikaDrawCost(selected, useRight)} pt</strong></p>
       <p>ポイントで受け取る場合：<strong>{selected.exchangePoints} pt</strong></p>
       <p>もう一方の権利は使いません。抽選後は権利や消費ポイントを返還できません。</p>
       <p><strong>抽選成立から72時間以内に受取方法を選ばなかった場合、自動で{selected.exchangePoints}ポイントに確定します。その後は当選品を発送できません。</strong></p>
+      {error && <p role="alert" className={styles.error}>{error}</p>}
       <label><input type="checkbox" checked={agree} disabled={busy} onChange={e => setAgree(e.target.checked)} />使う権利・消費ポイント・受取ポイントを確認しました。当選から72時間以内に受取方法を選びます。期限を過ぎると自動でポイントになり、発送できなくなることに同意します。</label>
       <button type="button" className={styles.confirm} disabled={!agree || busy || Boolean(nanikaDrawBlockReason(selected, useRight, points))} onClick={() => void draw()}>{busy ? "景品を確認しています…" : "この内容で引く"}</button>
-      <button type="button" disabled={busy} onClick={() => { setSelected(null); setAgree(false); }}>戻る</button>
-    </section>}
+      <button type="button" disabled={busy} onClick={() => confirmationDialog.current?.close()}>戻る</button>
+      </section>
+    </dialog>}
     {animating && receipt && receiptOwner === uid && <GachaAnimation level={resolveGachaAnimationLevel(receipt.animationLevel)} onComplete={finishAnimation} />}
     {receipt && uid && receiptOwner === uid && !animating && <NanikaReceiptCard key={receipt.id} receipt={receipt} onChange={updateReceipt} serverOffset={serverOffset} />}
   </NanikaFrame>;

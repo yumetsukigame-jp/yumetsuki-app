@@ -268,7 +268,7 @@ async function run() {
         page.on("dialog", dialog => dialog.accept());
         const names = ["何かのPSAガチャ", "何かのPSA10ガチャ（衛星級）", "何かのPSA10ガチャ（惑星級）", "何かのPSA10ガチャ（恒星級）", "何かのプレゼントガチャ"];
         for (const width of [360, 390, 1280]) {
-          await page.setViewportSize({ width, height: 900 });
+          await page.setViewportSize({ width, height: width < 500 ? 740 : 900 });
           for (const screen of ["add", "edit/mock-right"]) {
             await page.goto(`${base}/admin/rewards/${screen}`);
             const group = page.getByRole("group", { name: "画像を選択", exact: true });
@@ -433,6 +433,24 @@ async function run() {
           await page.waitForFunction(() => [...document.querySelectorAll('img[src*="nanika-gacha/thumbnails"]')]
             .every(img => img.complete && img.naturalWidth > 0));
           assert.equal(await winning().evaluate(button => button.getBoundingClientRect().height >= 48), true);
+          for (const useRight of [true, false]) {
+            const opener = useRight ? winning() : challenge();
+            await opener.click();
+            const confirmation = page.getByRole("region", { name: "抽選前の確認" });
+            const heading = confirmation.getByRole("heading");
+            await heading.waitFor();
+            assert.equal(await heading.evaluate(element => {
+              const rect = element.getBoundingClientRect();
+              return rect.top >= 0 && rect.bottom <= innerHeight;
+            }), true, "Clicking draw must immediately show confirmation in the viewport");
+            assert.equal(await page.getByRole("dialog").isVisible(), true);
+            assert.equal(await heading.evaluate(element => document.activeElement === element), true);
+            assert.equal(draws, 0, "Opening confirmation must not consume a right");
+            if (useRight) await confirmation.getByRole("button", { name: "戻る", exact: true }).click();
+            else await page.keyboard.press("Escape");
+            await confirmation.waitFor({ state: "detached" });
+            assert.equal(await opener.evaluate(element => document.activeElement === element), true);
+          }
           if (process.env.NANIKA_TEST_ARTIFACTS) {
             fs.mkdirSync(process.env.NANIKA_TEST_ARTIFACTS, { recursive: true });
             await page.screenshot({ path: path.join(process.env.NANIKA_TEST_ARTIFACTS, `rights-${name}-${width}.png`), fullPage: true });
@@ -519,8 +537,9 @@ async function run() {
         slots[0].remainingUses = 3; drawFails = true;
         await reload(); await challenge().click(); await confirmation.getByRole("checkbox").check();
         await confirmation.getByRole("button", { name: "この内容で引く", exact: true }).click();
-        await page.getByRole("alert").getByText(/もう一度引く前に/).waitFor();
+        await confirmation.getByRole("alert").getByText(/もう一度引く前に/).waitFor();
         assert.equal(draws, 3);
+        await confirmation.getByRole("button", { name: "戻る", exact: true }).click();
         drawFails = false; listFails = true;
         await page.getByRole("button", { name: "最新の状態に更新", exact: true }).click();
         await page.locator('p[role="alert"]').waitFor();
