@@ -143,6 +143,13 @@
 .gameLayout .playFeedback { min-height:0; }
 .gameLayout .playFeedback:empty { display:none; }
 .questOperation { max-width:520px; margin:0 auto; }
+.progressSummary { width:100%; padding:10px 14px; border:1px solid #b89554; border-radius:14px; background:linear-gradient(120deg,#1d3558,#111c35); color:#fff3db; }
+.progressHeading, .progressNumbers { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px 12px; }
+.progressHeading > strong { color:#ffe09a; font-size:1.1rem; }
+.progressSummary .operationGrade { color:#ffe09a; }
+.progressSummary .meter { height:16px; margin:6px 0; background:#34455f; box-shadow:inset 0 1px 3px #0005; }
+.progressNumbers { font-size:.82rem; color:#e4edfa; }
+.gameLayout .progressSummary + .panel { margin-top:10px; }
 .page .operationGrade { font-size:1.05rem; font-weight:800; margin:4px 0; }
 .operationGoal { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; font-size:.9rem; }
 .page .operationCounts { font-size:.85rem; margin:4px 0; }
@@ -152,7 +159,7 @@
 .gameLayout .diceControls { position:sticky; top:8px; z-index:6; max-width:520px; margin:6px auto; padding:6px; border:1px solid #a6854d; border-radius:12px; background:#fff6df; }
 .page .completion { padding:10px; background:#e4eff9; border-left:4px solid #354e86; border-radius:8px; font-weight:750; }
 .page .diceWaiting { font-size:.85rem; margin:8px 0; }
-.previewHighlights { list-style:none; display:grid; gap:4px; padding:0; margin:8px 0; font-size:.85rem; }
+.previewHighlights { list-style:none; display:flex; flex-wrap:wrap; gap:4px; padding:0; margin:8px 0; font-size:.85rem; }
 .previewHighlights li { display:flex; gap:6px; align-items:start; padding:4px 8px; border-radius:8px; background:#fff1cc; }
 .previewHighlights b { color:#654611; flex-shrink:0; }
 

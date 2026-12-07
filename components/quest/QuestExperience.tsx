@@ -242,6 +242,12 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const completed = !!player && !player.pending && (player.used >= (run?.rules.maxTurns ?? 0) || questTile(player.tileId).kind === "finish");
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
   const availableDice = player && run ? Math.max(0, Math.min(run.rules.maxTurns, player.normalGranted + dueDice) - player.used) : 0;
+  const progressGauge = run && player && <div className={styles.gradeProgress}>
+    <div className={styles.meter} role="meter" aria-label="実績の星務達成率" aria-valuenow={questPercent(player.score, run.rules)} aria-valuemin={0} aria-valuemax={100}>
+      <span className={styles.progressFill} style={{ width: `${questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
+      <span className={styles.levelFill} style={{ width: `${questPercent(player.score, run.rules) - questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
+    </div>
+  </div>;
   const psaStatus = run && player && !!run.rules.psaLimit && <div className={styles.psaPanel}>
     <Image src="/quest/psa-fragment.png" alt="" width={42} height={42} />
     <strong>{player.psaTicketIssued ? "何かのPSAガチャ チケット獲得" : player.psaReserved
@@ -331,15 +337,12 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               {rankOrder.map((group, index) => <li key={group} data-grade={group} data-cleared={index < gradeIndex}
                 aria-current={group === grade ? "step" : undefined}>{questGroups[group]}</li>)}
             </ol>
-            <p className={styles.gradeLevel}>レベル <strong>Lv.{player.level}／上限Lv.{levelLimit}</strong>（星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}）{player.level >= levelLimit && " 上限到達"}</p>
-            <div className={styles.gradeProgress}>
+            {!gameMode && <>
+              <p className={styles.gradeLevel}>レベル <strong>Lv.{player.level}／上限Lv.{levelLimit}</strong>（星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}）{player.level >= levelLimit && " 上限到達"}</p>
               <p>星務達成率（{player.result ? "確定実績" : "実績"}） <strong>{questPercent(player.score, run.rules)}%</strong>
                 <span>使用 <strong>{player.used}／{run.rules.maxTurns}回</strong></span></p>
-              <div className={styles.meter} role="meter" aria-label="実績の星務達成率" aria-valuenow={questPercent(player.score, run.rules)} aria-valuemin={0} aria-valuemax={100}>
-                <span className={styles.progressFill} style={{ width: `${questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
-                <span className={styles.levelFill} style={{ width: `${questPercent(player.score, run.rules) - questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
-              </div>
-            </div>
+              {progressGauge}
+            </>}
             {journeyOpen && nextGrade && nextGrade !== "top" && <p className={styles.gradeGoal}>
               次は <strong>{questGroups[nextGrade]}</strong> まであと <strong>{nextScore}点</strong>
               <small>到達点を伸ばそう。{player.level < levelLimit && run.rules.levelScore > 0 && nextScore !== null && <>レベルでも１つ上がるごとに＋{run.rules.levelScore}点。</>}</small>
@@ -387,6 +390,17 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             </details>
           </details>
         <div ref={playArea} className={styles.playArea}>
+          {gameMode && <section className={`${styles.questOperation} ${styles.progressSummary}`} aria-label="現在の星務">
+            <div className={styles.progressHeading}>
+              <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>
+              <strong>実績 {questPercent(player.score, run.rules)}%</strong>
+            </div>
+            {progressGauge}
+            <div className={styles.progressNumbers}>
+              <span>Lv.{player.level}／{levelLimit}{player.level >= levelLimit && " MAX"}</span>
+              <span>星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}</span>
+            </div>
+          </section>}
           <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && (run.psaRemaining ?? 0) > 0 && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
@@ -398,7 +412,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <p>前の操作の結果を確認できませんでした。</p>
                 <button type="button" disabled={busy} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
               </div>}
-              <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>
+              {!gameMode && <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
               {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
                 {nextGrade !== "top" ? <strong>{questGroups[nextGrade]}まであと{nextScore}点</strong> : <>
                   <strong>最上位へ：</strong>
@@ -442,7 +456,6 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <p className={styles.diceWaiting}>{nextRelease ? `次のサイコロは${formatJstDateTime(new Date(nextRelease.at))}（${nextRelease.count}個・日本時間）`
                   : run.rules.distribution.mode === "admin" ? "次の配布をお待ちください。次のサイコロは開催者の指定で配布されます。"
                   : "予定されていたサイコロの配布はすべて完了しました。"}</p>}
-              {!completed && !settling && open && goalDistance !== null && goalDistance > 0 && <p className={styles.small}>ゴールまで最短あと{goalDistance}マス</p>}
             </div>
           </QuestBoard>
         </div>
