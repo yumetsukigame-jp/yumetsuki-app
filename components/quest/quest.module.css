@@ -171,3 +171,13 @@
 .fragmentCollection { grid-column:2; display:flex; align-items:center; gap:5px; }
 .fragmentCollection img { grid-row:auto; opacity:.3; filter:grayscale(1); }
 .fragmentCollection img[data-filled="true"] { opacity:1; filter:drop-shadow(0 0 4px #53abd1); }
+
+.workday { display:flex; flex-wrap:wrap; gap:4px 9px; align-items:center; margin:5px 0; color:#153753; font-size:.9rem; }
+.workday strong { padding:2px 8px; border-radius:999px; background:#dbedf9; }
+.workday[data-festive="true"] strong { background:#fff0b7; color:#5c390f; }
+.tileReward { position:absolute; z-index:5; transform:translate(-50%,-115%); display:grid; justify-items:center; white-space:nowrap; color:#fff3b2; padding:1px 5px; border-radius:6px; background:#102140e8; font-size:.8rem; pointer-events:none; animation:quest-reward-rise .3s ease-out both; }
+.tileReward small { font-size:.68rem; }
+.playFeedback > p { margin:0; }
+@keyframes quest-reward-rise { from { opacity:.2; translate:0 4px; } to { opacity:1; translate:0 -6px; } }
+@media (prefers-reduced-motion:reduce) { .tileReward { animation:none; } }
+.mapOverlay[data-festive="true"] { border-color:#ffd975; box-shadow:0 0 22px #ffcf6980; }

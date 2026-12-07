@@ -1,3 +1,4 @@
+import { questDieSteps, questWorkday } from "./workday";
 import definition from "./board-v2.json";
 import { questLevelLimit } from "./level";
 import type { QuestAction, QuestGroup, QuestResult, QuestRules, QuestState, QuestStep } from "./types";
@@ -94,7 +95,7 @@ function once(state: QuestState, key: string, operation: () => void) {
 function reward(state: QuestState, label: string, points: number) {
   if (!points) return;
   state.starPoints += points;
-  state.lastTrace?.rewards.push({ label, points, tileId: state.tileId });
+  state.lastTrace?.rewards.push({ label, points, tileId: state.tileId, stepIndex: state.lastTrace.steps.length - 1 });
 }
 function exitGarden(state: QuestState, jackpot = false) {
   once(state, "garden-exit", () => reward(state, "花壇出口", definition.garden.exitBonusStarPoints));
@@ -105,6 +106,7 @@ function finishTurn(state: QuestState, rules: QuestRules) {
   if (effect?.when === "land") {
     const apply = () => {
       reward(state, tile.kind === "starflower" ? "星咲きの花" : "金の星", effect.starPoints ?? 0);
+      if (effect.starPoints) reward(state, "木曜の週報手当", questWorkday(rules, state.used)?.landingBonus ?? 0);
       if (effect.target) arrive(state, effect.target, "return");
       if (tile.kind === "starflower") state.souvenirs.push("starflower");
     };
@@ -127,6 +129,7 @@ function gardenLimit(rules: QuestRules) {
   return questBoard(rules.boardVersion).garden.forcedExitSteps;
 }
 function walk(state: QuestState, steps: number, rules: QuestRules) {
+  const stepBonus = questWorkday(rules, state.used)?.stepBonus ?? 0;
   while (steps > 0) {
     const tile = questTile(state.tileId, rules.boardVersion);
     if (tile.kind === "finish") break;
@@ -136,6 +139,7 @@ function walk(state: QuestState, steps: number, rules: QuestRules) {
     const next = tile.kind === "fork" ? (state.branch === "flower" ? tile.next[1] : tile.next[0]) : tile.next[0];
     if (!next) break;
     arrive(state, next); steps--; reward(state, "移動", rules.stepStarPoints);
+    reward(state, "休日出勤手当", stepBonus);
     if (next.startsWith("s3-loop-")) {
       state.loopSteps++;
       if (state.loopSteps >= gardenLimit(rules)) {
@@ -195,7 +199,7 @@ export function advanceQuest(previous: QuestState, action: QuestAction, rules: Q
   if (!Number.isInteger(die) || die! < 1 || die! > 6) throw new Error("サイコロの出目が不正です");
   state.used++; state.lastDie = die!; state.originalRolls.push(die!);
   if (state.used <= 5 && die! > 2) state.shortcut = "missed";
-  walk(state, die!, rules); updateQuestScore(state, rules);
+  walk(state, questDieSteps(rules, state.used, die!), rules); updateQuestScore(state, rules);
   return state;
 }
 export function questNaturalGroup(state: QuestState, rules: QuestRules): QuestGroup {

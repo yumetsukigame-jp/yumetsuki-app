@@ -16,9 +16,10 @@ function edge(from: { x: number; y: number }, to: { x: number; y: number }) {
   const length = Math.hypot(dx, dy);
   return { x1: from.x, y1: from.y * 1.5, x2: to.x - dx / length * 6, y2: to.y * 1.5 - dy / length * 6 };
 }
-export default function QuestBoard({ player, version, frames, overlay, psaAvailable, children }: {
+export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children }: {
   player: QuestPlayer | null; version: QuestRules["boardVersion"]; frames?: QuestStep[]; psaAvailable?: boolean;
-  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string } | null; children?: ReactNode;
+  tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
+  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean } | null; children?: ReactNode;
 }) {
   const board = questBoard(version);
   const frame = frames?.at(-1);
@@ -86,7 +87,14 @@ export default function QuestBoard({ player, version, frames, overlay, psaAvaila
         src="/quest/tile-shortcut.png" alt="星渡りの抜け道が開きました" width={100} height={100} />}
       {pawn && <Image className={styles.pawn} data-moving={frame?.kind === "walk"} style={{ left: `${pawn.x}%`, top: `${pawn.y}%` }}
         src="/quest/pawn-assistant.png" alt="あなたのコマ" width={100} height={100} />}
-      {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} role="status">
+      {tileReward && Number(tileReward.tileId[1]) === stage.id && (() => {
+        const tile = questTile(tileReward.tileId, version);
+        return <div key={tileReward.index} className={styles.tileReward} aria-hidden="true"
+          style={{ left: `${tile.x}%`, top: `${tile.y}%` }}>
+          <strong>✦ ＋{tileReward.points}</strong>{tileReward.label && <small>{tileReward.label}</small>}
+        </div>;
+      })()}
+      {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} data-festive={overlay.festive} role="status">
         {overlay.kind === "dice" && <span className={styles.mapDie} aria-hidden="true">{overlay.detail ??
           <span className={styles.dieCube}>{["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"].map(face => <span key={face}>{face}</span>)}</span>}
         </span>}

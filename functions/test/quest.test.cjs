@@ -363,3 +363,85 @@ test("14-turn PSA collection targets one fifth of lower/middle players without c
   delete tracked.psaTickets;
   assert.deepEqual(tracked, plain);
 });
+
+test("work calendar shows and uses the same Tuesday steps, leaving the raw die intact", () => {
+  const { previewQuestRoll } = require("../lib/quest/psa");
+  const calendar = { ...rules, workCalendar: true };
+  const start = state({ used: 1, tileId: "s1-01" });
+  const next = advanceQuest(start, "roll", calendar, 5);
+  assert.equal(next.tileId, "s1-04");
+  assert.equal(next.lastDie, 5);
+  assert.equal(previewQuestRoll(start, calendar, 5, 0).steps, 3);
+  assert.equal(previewQuestRoll(start, calendar, 1, 0).steps, 1);
+  assert.equal(previewQuestRoll({ ...start, used: 8 }, calendar, 5, 0).steps, 5);
+  assert.equal(previewQuestRoll(start, rules, 5, 0).steps, 5);
+});
+
+test("Thursday and Saturday rewards carry their exact playback step", () => {
+  const calendar = { ...rules, workCalendar: true };
+  const start = state({ used: 3, tileId: "s1-06" });
+  const thursday = advanceQuest(start, "roll", calendar, 1);
+  assert.ok(thursday.lastTrace.rewards.some(r => r.label === "木曜の週報手当" && r.stepIndex === 0));
+  const saturday = advanceQuest(state({ used: 5, tileId: "s1-01" }), "roll", calendar, 2);
+  assert.deepEqual(saturday.lastTrace.rewards.filter(r => r.label === "休日出勤手当").map(r => r.stepIndex), [0, 1]);
+  const sunday = advanceQuest(state({ used: 6, tileId: "s1-01" }), "roll", calendar, 2);
+  assert.equal(saturday.starPoints - sunday.starPoints, 2);
+});
+
+test("calendar settings require fourteen turns and leave saved legacy rules disabled", () => {
+  const draft = { title: "Test", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg",
+    startsAt: 1000, endsAt: 2000, publicFlags: ["public"], xAccountList: [], accessCode: "", rules };
+  assert.equal(validateQuestDraft(draft).rules.workCalendar, false);
+  assert.equal(validateQuestDraft({ ...draft, rules: { ...rules, workCalendar: true } }).rules.workCalendar, true);
+  for (const workCalendar of ["true", 1, null]) {
+    assert.throws(() => validateQuestDraft({ ...draft, rules: { ...rules, workCalendar } }));
+  }
+  assert.throws(() => validateQuestDraft({ ...draft, rules: { ...rules, workCalendar: true, maxTurns: 15 } }));
+  const legacy = state({ used: 1 });
+  assert.deepEqual(advanceQuest(legacy, "roll", { ...rules, workCalendar: false }, 6), roll(legacy, 6));
+  assert.deepEqual(advanceQuest(legacy, "roll", { ...rules, workCalendar: true, maxTurns: 15 }, 6),
+    advanceQuest(legacy, "roll", { ...rules, maxTurns: 15 }, 6));
+});
+
+test("calendar keeps raw shortcut eligibility and pays only actual walked steps across forks and gates", () => {
+  const calendar = { ...rules, workCalendar: true };
+  const tuesday = advanceQuest(state({ used: 1, originalRolls: [1] }), "roll", calendar, 3);
+  assert.equal(tuesday.lastDie, 3);
+  assert.deepEqual(tuesday.originalRolls, [1, 3]);
+  assert.equal(tuesday.shortcut, "missed");
+  const fork = advanceQuest(state({ tileId: "s3-03", used: 5 }), "roll", calendar, 5);
+  assert.equal(fork.starPoints, 4);
+  const bridge = advanceQuest(fork, "bridge", calendar);
+  assert.equal(bridge.used, 6);
+  assert.equal(bridge.starPoints, 10);
+  const gate = advanceQuest(state({ tileId: "s1-15", used: 12 }), "roll", calendar, 6);
+  assert.equal(gate.tileId, "s2-00");
+  assert.equal(gate.starPoints, 2, "Stage transition and discarded dice steps must not earn Saturday bonuses");
+  const flower = advanceQuest({ ...fork, used: 6 }, "flower", { ...calendar, boardVersion: "quest-board-v3" }, undefined, 7);
+  assert.equal(flower.lastTrace.rewards.some(reward => reward.label === "休日出勤手当"), false, "Warp is not walking");
+});
+
+test("Thursday pays only fresh star landings and Saturday previews aggregate step allowances", () => {
+  const { previewQuestRoll } = require("../lib/quest/psa");
+  const calendar = { ...rules, workCalendar: true };
+  for (const used of [3, 10]) {
+    const star = advanceQuest(state({ used, tileId: "s1-06" }), "roll", calendar, 1);
+    assert.equal(star.starPoints, 7);
+    const passed = advanceQuest(state({ used, tileId: "s1-06" }), "roll", calendar, 2);
+    assert.equal(passed.starPoints, 2);
+    const repeat = advanceQuest(state({ used, tileId: "s3-loop-02", loopSteps: 2, effects: ["s3-loop-03"] }), "roll", calendar, 1);
+    assert.equal(repeat.starPoints, 1);
+    assert.equal(repeat.lastTrace.rewards.some(reward => reward.label === "木曜の週報手当"), false);
+  }
+  for (const used of [5, 12]) {
+    const preview = previewQuestRoll(state({ used }), calendar, 6, 0);
+    assert.equal(preview.starPoints, 12);
+    assert.deepEqual(preview.events, ["休日出勤手当 ＋6", "Lv.2にアップ"]);
+  }
+  const calendarRun = { ...calendar, boardVersion: "quest-board-v3", psaLimit: 2 };
+  const simulated = simulateQuest(calendarRun, 100);
+  assert.deepEqual(simulated, simulateQuest(calendarRun, 100));
+  const tracked = { ...simulated };
+  delete tracked.psaTickets;
+  assert.deepEqual(tracked, simulateQuest({ ...calendarRun, psaLimit: 0 }, 100));
+});

@@ -37,9 +37,12 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
   const accessCode = questText(d.accessCode, "限定コード", 100, true);
   if ((!d.publicFlags.includes("public") || d.publicFlags.includes("limited")) && accessCode.length < 8) throw new QuestInputError("非公開・限定公開には8文字以上の専用コードが必要です");
   const r = questObject(d.rules, ["boardVersion", "maxTurns", "stepStarPoints", "levelPoints", "levelScore", "percentMax",
-    "percentDecimals", "middleMin", "upperMin", "topMinProgress", "topMinLevel", "distribution", "rescue", "psaLimit"]);
+    "percentDecimals", "middleMin", "upperMin", "topMinProgress", "topMinLevel", "distribution", "rescue", "psaLimit", "workCalendar"]);
   if (r.boardVersion !== "quest-board-v2" && r.boardVersion !== "quest-board-v3") throw new QuestInputError("盤面を指定してください");
   const maxTurns = questInteger(r.maxTurns, "サイコロの使用上限", 1, 99);
+  if (r.workCalendar !== undefined && (typeof r.workCalendar !== "boolean" || (r.workCalendar && maxTurns !== 14))) {
+    throw new QuestInputError("星務カレンダーは14回開催で設定できます");
+  }
   const distribution = questObject(r.distribution, ["mode", "releaseAt", "dailyStartHourJst", "intervalHours", "intervalCount"]);
   if (!["schedule", "daily", "interval", "admin"].includes(distribution.mode as string)) throw new QuestInputError("配布方式を選んでください");
   if (!Array.isArray(distribution.releaseAt) || distribution.releaseAt.length > maxTurns) throw new QuestInputError("配布日時は使用上限以内で指定してください");
@@ -61,6 +64,7 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
       rescue.simulationRate < 0 || rescue.simulationRate > 1) throw new QuestInputError("試算時の救済保有率は0〜1で指定してください");
   const rules: QuestRules = {
     boardVersion: r.boardVersion, maxTurns,
+    workCalendar: r.workCalendar === true,
     psaLimit: r.psaLimit === undefined ? 0 : questInteger(r.psaLimit, "PSAチケット上限", 0, 100000),
     stepStarPoints: questInteger(r.stepStarPoints, "1歩の星ポイント", 0, 100),
     levelPoints: questInteger(r.levelPoints, "レベル間隔", 1, 10000),

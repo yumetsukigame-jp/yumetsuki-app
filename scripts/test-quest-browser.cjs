@@ -565,6 +565,79 @@ async function main() {
       };
       const highlights = page.getByRole("list", { name: "狙い目", exact: true });
       const allFaces = page.locator('[class*="dicePreview"]');
+      const workday = page.locator('[class*="workday"]');
+      const tileReward = page.locator('[class*="tileReward"]');
+      const feedback = page.locator('[class*="playFeedback"]');
+      const waitForPlayback = async () => {
+        await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
+        await page.waitForFunction(() => ![...document.querySelectorAll("button")]
+          .find(button => button.textContent === "星のサイコロを振る")?.disabled);
+      };
+      for (const width of [360, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await showState({ used: 1, tileId: "s1-01" }, { workCalendar: true, psaLimit: 0 });
+        await workday.getByText("第１週・火曜", { exact: true }).waitFor();
+        await workday.getByText("出目の半分だけ進む（切り上げ）", { exact: true }).waitFor();
+        const button = await roll.boundingBox();
+        assert.ok(button.y + button.height < 844, `${name}: calendar and roll fit ${width}px`);
+        await allFaces.locator("summary").click();
+        await allFaces.locator("li").nth(4).getByText("3歩 ·", { exact: false }).waitFor();
+        nextDie = 5;
+        await roll.click();
+        await page.locator('[data-overlay="dice"]').getByText("出目 5 → 3歩", { exact: true }).waitFor();
+        await feedback.getByText("今日の勤務結果", { exact: true }).waitFor();
+        await feedback.getByText(/出目 5.*星ポイント ＋3/).waitFor();
+        assert.equal(player.tileId, "s1-04");
+        assert.equal(player.lastDie, 5);
+        assert.equal(player.originalRolls.at(-1), 5);
+        await waitForPlayback();
+
+        await showState({ used: 3, tileId: "s1-06" }, { workCalendar: true, psaLimit: 0 });
+        await workday.getByText("第１週・木曜", { exact: true }).waitFor();
+        await allFaces.locator("summary").click();
+        await allFaces.locator("li").first().getByText(/木曜の週報手当 ＋1/).waitFor();
+        nextDie = 1;
+        await roll.click();
+        await tileReward.getByText("✦ ＋7", { exact: true }).waitFor();
+        await feedback.getByText(/金の星 ＋5.*木曜の週報手当 ＋1/).waitFor();
+        assert.equal(player.starPoints, 7);
+        await waitForPlayback();
+
+        await showState({ used: 5, tileId: "s1-01" }, { workCalendar: true, psaLimit: 0 });
+        await workday.getByText("第１週・土曜", { exact: true }).waitFor();
+        await allFaces.locator("summary").click();
+        const saturdayPreview = await allFaces.locator("li").nth(1).innerText();
+        assert.equal(saturdayPreview.match(/休日出勤手当/g).length, 1);
+        assert.match(saturdayPreview, /休日出勤手当 ＋2/);
+        nextDie = 2;
+        await roll.click();
+        await tileReward.getByText("✦ ＋2", { exact: true }).waitFor();
+        await feedback.getByText(/星ポイント ＋4.*休日出勤手当 ＋2/).waitFor();
+        assert.equal(player.starPoints, 4);
+        await waitForPlayback();
+        for (const used of [4, 6]) {
+          await showState({ used, tileId: "s1-01" }, { workCalendar: true, psaLimit: 0 });
+          assert.equal(await workday.getAttribute("data-festive"), "true");
+          nextDie = 1;
+          await roll.click();
+          await page.locator('[data-overlay="dice"][data-festive="true"]').waitFor();
+          await feedback.getByText(/星ポイント ＋1/).waitFor();
+          assert.equal(player.starPoints, 1, "Festive weekdays must not add rewards");
+          await waitForPlayback();
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await showState({ used: 10, tileId: "s1-06" }, { workCalendar: true, psaLimit: 0 });
+      nextDie = 1;
+      await roll.click();
+      await feedback.getByText(/木曜の週報手当 ＋1/).waitFor();
+      assert.equal(player.starPoints, 7);
+      assert.equal(await tileReward.count(), 0);
+      await waitForPlayback();
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await showState({ used: 1 }, { workCalendar: false, psaLimit: 0 });
+      assert.equal(await workday.count(), 0);
       for (const width of [360, 390]) {
         await page.setViewportSize({ width, height: 844 });
         await showState({ starPoints: 11 });
@@ -711,16 +784,20 @@ async function main() {
         await page.getByLabel(fields[index], { exact: true }).inputValue(), String([1, 12, 2, 80, 1, 52, 68, 66, 6][index]));
       assert.equal(await page.getByLabel("最上位の必要レベル", { exact: true }).getAttribute("max"), "15");
       assert.equal(await page.getByLabel("配布方式").inputValue(), "");
+      const calendarToggle = page.getByLabel("星務カレンダーを使う", { exact: false });
+      assert.equal(await calendarToggle.isChecked(), true);
       assert.equal(await page.getByLabel("この開催での救済").inputValue(), "");
       await page.getByLabel("配布方式").selectOption("interval");
       assert.equal(await page.getByLabel("追加間隔（時間）", { exact: true }).inputValue(), "24");
       assert.equal(await page.getByLabel("１回の追加個数", { exact: true }).inputValue(), "1");
       await page.getByLabel("サイコロの使用上限", { exact: true }).fill("99");
+      assert.equal(await calendarToggle.count(), 0);
       await page.getByLabel("配布方式").selectOption("schedule");
       assert.equal(await page.getByLabel(/個目の配布日時（日本時間）/).count(), 99);
       await page.getByLabel("サイコロの使用上限", { exact: true }).fill("1");
       assert.equal(await page.getByLabel(/個目の配布日時（日本時間）/).count(), 1);
       await page.getByLabel("サイコロの使用上限", { exact: true }).fill("14");
+      assert.equal(await calendarToggle.isChecked(), true);
       await page.getByLabel("配布方式").selectOption("");
       assert.equal(await page.getByRole("button", { name: "確定した設定で開催を公開する" }).count(), 0);
       await page.getByLabel("開催名", { exact: true }).fill("ローカル検証のみ");
@@ -737,6 +814,7 @@ async function main() {
       await page.getByLabel("１人の救済付与上限（開催の使用上限まで）", { exact: true }).fill("1");
       assert.equal(await page.getByLabel("試算時の救済保有率（０〜100%）", { exact: true }).getAttribute("required"), null);
       await page.getByRole("button", { name: "下書きを保存", exact: true }).click();
+      assert.equal(adminRuns[0].rules.workCalendar, true);
       assert.equal(adminRuns[0].rules.rescue.simulationRate, 0);
       assert.equal(adminRuns[0].rules.rescue.simulationTurn, 14);
       const publish = page.getByRole("button", { name: "確定した設定で開催を公開する", exact: true });
@@ -749,6 +827,7 @@ async function main() {
       assert.equal(await publish.count(), 0);
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       await publish.waitFor();
+      assert.equal(await calendarToggle.isChecked(), true);
       assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "2");
       assert.equal(await page.getByLabel("１レベル上がる星ポイント", { exact: true }).inputValue(), "15");
       assert.equal(await page.getByLabel("上位の下限評価点", { exact: true }).inputValue(), "64");
@@ -831,10 +910,12 @@ async function main() {
       await page.getByRole("button", { name: "一覧を更新", exact: true }).click();
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       await page.locator("summary").filter({ hasText: /^分布試算（任意）$/ }).click();
+      assert.equal(await calendarToggle.isChecked(), false, "Saved legacy drafts must not gain calendar effects");
       await page.getByRole("button", { name: "保存した設定で分布を試算する", exact: true }).click();
       await page.getByText("各２万件、６条件の試算を保存しました。", { exact: false }).waitFor();
       await page.getByRole("columnheader", { name: "PSA５個達成（下位・中間）", exact: true }).waitFor();
       assert.equal(await page.getByRole("cell", { name: "20.00%", exact: true }).count(), 6);
+      await calendarToggle.check();
       await page.getByLabel("配布方式").selectOption("interval");
       await page.getByLabel("追加間隔（時間）", { exact: true }).fill("3");
       await page.getByLabel("１回の追加個数", { exact: true }).fill("4");
@@ -842,6 +923,7 @@ async function main() {
       await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
       assert.equal(adminRuns[0].rules.distribution.intervalHours, 3);
       assert.equal(adminRuns[0].rules.distribution.intervalCount, 4);
+      assert.equal(adminRuns[0].rules.workCalendar, true);
       await page.getByRole("button", { name: "新しい開催を作る", exact: true }).click();
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       assert.equal(await page.getByLabel("配布方式").inputValue(), "interval");
@@ -903,7 +985,7 @@ async function main() {
       assert.ok(calls.some(call => call.action === "getQuest" && call.input.runId === run.id && !call.input.archive));
       assert.ok(calls.filter(call => call.action === "getQuest" && !call.input.archive)
         .every(call => !call.input.runId || [run.id, "not-current-quest"].includes(call.input.runId)));
-      console.log(`${name}: 360/390×844 operation/preview layout, six-face/confirmed outcomes, PSA reserve/loss/exhaustion, waiting/receipt, final-turn choices, 3/5/14-turn completion, actual goal grade, settling/final results, ranking deduplication/human positions, movement/retry/archive and admin flows passed (mock services only)`);
+      console.log(`${name}: 360/390×844 calendar weekdays, adjusted dice previews, tile rewards, reduced motion and saved settings; operation/completion, PSA, movement/retry/archive and admin flows passed (mock services only)`);
       await context.close();
     } finally { await browser.close(); }
   }

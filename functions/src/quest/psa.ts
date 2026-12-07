@@ -1,3 +1,4 @@
+import { questDieSteps } from "./workday";
 import { advanceQuest, questStage, questTile } from "./engine";
 import type { QuestRules, QuestState } from "./types";
 
@@ -28,8 +29,11 @@ export function applyQuestPsa(previous: QuestState, next: QuestState, slots: num
 export function previewQuestRoll(state: QuestState, rules: QuestRules, die: number, psaSlots: number) {
   const next = advanceQuest(state, "roll", rules, die);
   const psa = applyQuestPsa(state, next, rules.psaLimit ? psaSlots : 0);
-  const special = (next.lastTrace?.rewards ?? []).filter(item => item.label !== "移動");
-  const events = special.map(item => `${item.label} ＋${item.points}`);
+  const special = new Map<string, number>();
+  for (const reward of next.lastTrace?.rewards ?? []) {
+    if (reward.label !== "移動") special.set(reward.label, (special.get(reward.label) ?? 0) + reward.points);
+  }
+  const events = [...special].map(([label, points]) => `${label} ＋${points}`);
   if (psa.newlyReserved) events.push("PSAチケット枠を確保");
   else if (psa.collected) events.push("PSAのかけら ＋1");
   if (state.psaReserved && !psa.reserved) events.push("PSAチケット枠が失効");
@@ -41,5 +45,5 @@ export function previewQuestRoll(state: QuestState, rules: QuestRules, die: numb
   if (next.lastTrace?.steps.some(step => step.kind === "warp")) events.push("ワープ");
   if (questTile(next.tileId).kind === "finish") events.push("ゴール");
   if (next.level > state.level) events.push(`Lv.${next.level}にアップ`);
-  return { starPoints: next.starPoints - state.starPoints, events };
+  return { starPoints: next.starPoints - state.starPoints, events, steps: questDieSteps(rules, next.used, die) };
 }

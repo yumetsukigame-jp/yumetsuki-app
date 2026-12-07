@@ -9,6 +9,7 @@ import { auth } from "@/firebase";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import { questCall, questError, questFlags, questGroups, type QuestView } from "@/app/lib/quest";
 import { questBoard, questGoalDistance, questNextDiceRelease, questPercent, questResult, questTile, releasedQuestDice } from "@/functions/src/quest/engine";
+import { questDieSteps, questWorkday } from "@/functions/src/quest/workday";
 import { previewQuestRoll, PSA_FRAGMENT_TARGET } from "@/functions/src/quest/psa";
 import { QUEST_LEVEL_LIMIT, questLevelLimit } from "@/functions/src/quest/level";
 import type { QuestAction, QuestPlayer, QuestStep } from "@/functions/src/quest/types";
@@ -47,7 +48,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const [eventId, setEventId] = useState("");
   const [clock, setClock] = useState(0);
   const [frames, setFrames] = useState<QuestStep[]>([]);
-  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string } | null>(null);
+  const [tileReward, setTileReward] = useState<{ tileId: string; index: number; points: number; label?: string } | null>(null);
+  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean } | null>(null);
   const [scoreChange, setScoreChange] = useState("");
   const [boardFocus, setBoardFocus] = useState(0);
   const playArea = useRef<HTMLDivElement>(null);
@@ -68,7 +70,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     const unsubscribe = onAuthStateChanged(auth, user => {
       ticket++; generation.current = ticket;
       const current = ticket;
-      setUid(user?.uid ?? null); setView(null); setPending(null); setChecking(false); setConfirmedDie(null); setError(""); setStatus(""); setLoading(true); setFrames([]); setOverlay(null); setScoreChange("");
+      setUid(user?.uid ?? null); setView(null); setPending(null); setChecking(false); setConfirmedDie(null); setError(""); setStatus(""); setLoading(true); setFrames([]); setOverlay(null); setTileReward(null); setScoreChange("");
       locked.current = false; setBusy(false);
       reload().catch(error => { if (current === generation.current) setError(questError(error)); })
         .finally(() => { if (current === generation.current) setLoading(false); });
@@ -103,7 +105,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         if (current() && map) window.scrollBy({ top: map.getBoundingClientRect().bottom - innerHeight + 12, behavior: "instant" });
         resolve();
       })));
-      setScoreChange(""); setChecking(!!retry); setConfirmedDie(null);
+      setScoreChange(""); setTileReward(null); setChecking(!!retry); setConfirmedDie(null);
       const request: Request = retry ?? { runId: run.id, version: player.version, action, requestId: crypto.randomUUID() };
       setPending(request);
       try { localStorage.setItem(requestKey(actor, run.id), JSON.stringify(request)); } catch { /* Progress is always persisted by the server, not browser storage. */ }
@@ -113,7 +115,10 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           await focusMap();
         }
         if (auth.currentUser?.uid !== actor) return;
-        if (action === "roll" && !retry) setOverlay({ title: "星のサイコロ", kind: "dice" });
+        if (action === "roll" && !retry) {
+          const day = questWorkday(run.rules, player.used + 1);
+          setOverlay({ title: day?.message ?? "星のサイコロ", kind: "dice", festive: day?.festive });
+        }
         const [result] = await Promise.all([
           questCall<{ player: QuestPlayer; replay: boolean }>("actQuest", request),
           action === "roll" && !retry && !reduced ? wait(720) : Promise.resolve(),
@@ -129,14 +134,19 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         }
         const trace = result.player.lastTrace;
         if (action === "roll" && result.player.lastDie) {
-          setOverlay({ title: `出目 ${result.player.lastDie}`, kind: "dice", detail: ["⚀","⚁","⚂","⚃","⚄","⚅"][result.player.lastDie-1] });
+          const steps = questDieSteps(run.rules, result.player.used, result.player.lastDie);
+          setOverlay({ title: `出目 ${result.player.lastDie}${steps !== result.player.lastDie ? ` → ${steps}歩` : ""}`, kind: "dice", detail: ["⚀","⚁","⚂","⚃","⚄","⚅"][result.player.lastDie-1] });
           await wait(reduced ? 100 : 420);
         }
         if (!current()) return;
         setOverlay(null);
         const sums = new Map<string, number>();
-        for (const step of trace?.steps ?? []) {
+        for (const [index, step] of (trace?.steps ?? []).entries()) {
+          const rewards = (trace?.rewards ?? []).filter(reward => reward.stepIndex === index);
+          const points = rewards.reduce((total, reward) => total + reward.points, 0);
           if (!current()) return;
+          setTileReward(!reduced && points ? { tileId: rewards[0].tileId, index, points,
+            label: rewards.filter(reward => reward.label !== "移動").map(reward => reward.label).join("・") } : null);
           if (Number(step.from[1]) !== Number(step.to[1])) {
             setOverlay({ title: "星の扉が開く", kind: "stage" });
             await wait(reduced ? 0 : 390);
@@ -153,10 +163,11 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               await wait(reduced ? 0 : 500);
               if (!current()) return;
               setOverlay(null);
-            } else await wait(reduced ? 0 : 210);
+            } else await wait(reduced ? 0 : points ? 300 : 210);
           }
         }
         if (!current()) return;
+        setTileReward(null);
         for (const reward of trace?.rewards ?? []) sums.set(reward.label, (sums.get(reward.label) ?? 0) + reward.points);
         const earned = result.player.starPoints - player.starPoints;
         const moveScore = questTile(result.player.tileId).progress - questTile(player.tileId).progress;
@@ -191,7 +202,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         }
       } catch (error) {
         if (auth.currentUser?.uid !== actor) return;
-        setOverlay(null); setFrames([]);
+        setOverlay(null); setTileReward(null); setFrames([]);
         const code = (error as { code?: string }).code;
         if (["functions/aborted", "functions/failed-precondition", "functions/invalid-argument", "functions/permission-denied", "functions/already-exists", "functions/not-found"].includes(code ?? "")) {
           clearRequest(request, actor);
@@ -222,6 +233,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const forecast = journeyOpen && !busy && !pending ? view?.forecast : null;
   const counts = forecast?.groups;
   const likely = counts ? rankOrder.reduce((best, group) => counts[group] > counts[best] ? group : best) : null;
+  const workday = run && player ? questWorkday(run.rules, player.used + 1) : null;
   const dicePreview = canRoll && !busy && !pending && player && run
     ? Array.from({ length: 6 }, (_, index) => previewQuestRoll(player, run.rules, index + 1, run.psaRemaining ?? 0))
     : null;
@@ -375,9 +387,11 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             </details>
           </details>
         <div ref={playArea} className={styles.playArea}>
-          <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} psaAvailable={open && (run.psaRemaining ?? 0) > 0 && !player.psaReserved && !player.reachedStages.includes(4)}>
+          <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && (run.psaRemaining ?? 0) > 0 && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
-            <p role="status" aria-live="polite" className={styles.playFeedback}>{status}</p>
+            <div role="status" aria-live="polite" className={styles.playFeedback}>
+              {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}
+            </div>
             {gameMode && scoreChange && <p className={styles.scoreChange}>{scoreChange}</p>}
             <div className={styles.questOperation} aria-label="星務の操作">
               {pending && !busy && !archiveId && <div className={styles.notice}>
@@ -401,6 +415,9 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                   : `${run.rules.maxTurns}回の旅を完了 · 現在は${questGroups[grade!]}`}</p> : null)}
               {psaStatus}
             </div>
+              {canRoll && workday && <div className={styles.workday} data-festive={workday.festive}>
+                <strong>{workday.title}</strong>{workday.effect && <span>{workday.effect}</span>}
+              </div>}
               {!archiveId && (canRoll || pending?.action === "roll") && <div className={styles.diceControls}>
                 <div className={styles.diceResult} aria-live="polite">
                   <span className={`${styles.dice} ${busy && pending?.action === "roll" && confirmedDie === null ? styles.rolling : ""}`} aria-hidden="true">

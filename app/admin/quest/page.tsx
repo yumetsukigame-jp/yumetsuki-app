@@ -56,7 +56,7 @@ function numberValue(value: string, label: string) {
   return Number(value);
 }
 function newForm() {
-  return { maxTurns: "14", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
+  return { maxTurns: "14", workCalendar: true, psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
     flags: ["public"] as QuestFlag[], xText: "", accessCode: "",
     numbers: Object.fromEntries(Object.entries(recommendedNumbers).map(([key, value]) => [key, String(value)])) as Record<Numeric, string>,
     distribution: "" as "" | QuestRules["distribution"]["mode"], releaseAt: Array<string>(99).fill(""), dailyHour: "", intervalHours: "24", intervalCount: "1",
@@ -66,7 +66,7 @@ function newForm() {
 type Form = ReturnType<typeof newForm>;
 function fromRun(run: AdminRun): Form {
   const r = run.rules;
-  return { maxTurns: String(r.maxTurns), psaLimit: String(r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
+  return { maxTurns: String(r.maxTurns), workCalendar: r.workCalendar ?? false, psaLimit: String(r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
     startsAt: localJst(run.startsAt), endsAt: localJst(run.endsAt), flags: run.publicFlags,
     xText: run.xAccountList.join("\n"), accessCode: "",
     numbers: Object.fromEntries(Object.keys(numericFields).map(key => [key, String(r[key as Numeric])])) as Record<Numeric, string>,
@@ -99,7 +99,7 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   return { title: form.title, description: form.description, thumbnail: form.thumbnail,
     startsAt: parseJstDateTime(form.startsAt).getTime(), endsAt: parseJstDateTime(form.endsAt).getTime(),
     publicFlags: form.flags, xAccountList: form.xText.split(/\r?\n/).map(line => line.trim()).filter(Boolean), accessCode: form.accessCode,
-    rules: { boardVersion, maxTurns, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), ...numbers, distribution, rescue } };
+    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), ...numbers, distribution, rescue } };
 }
 export default function QuestAdminPage() {
   const [form, setForm] = useState(newForm);
@@ -298,6 +298,13 @@ export default function QuestAdminPage() {
             onChange={event => change("psaLimit", event.target.value)} />
         </label>
         <p className={styles.small}>かけら５個で１人１枠。第４ステージ到達で失効します。枠が上限に達した後は、失効してもかけらの出現を再開しません。有効な枠だけを開催確定時にPSAガチャ権利として付与します。</p>
+        {Number(form.maxTurns) === 14 && <label className={styles.check}>
+          <input type="checkbox" checked={form.workCalendar} onChange={event => change("workCalendar", event.target.checked)} />
+          星務カレンダーを使う（火曜の歩数減・木曜と土曜の星手当）
+        </label>}
+        {Number(form.maxTurns) === 14 && <p className={styles.small}>
+          曜日は実際の日付ではなく使用回数で進みます。第１週火曜だけ出目を半分に切り上げ、両週の木曜は星マス着地時に＋１、土曜は実際に歩いた１歩ごとに星＋１。金曜・日曜は演出のみです。
+        </p>}
         <label>サイコロの使用上限<input type="number" min={1} max={99} required value={form.maxTurns}
           onChange={event => change("maxTurns",event.target.value)} /></label>
         <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>

@@ -3,6 +3,7 @@ export type QuestGroup = "top" | "upper" | "middle" | "lower";
 export type QuestRules = {
   boardVersion: "quest-board-v2" | "quest-board-v3";
   maxTurns: number;
+  workCalendar?: boolean;
   psaLimit?: number;
   stepStarPoints: number;
   levelPoints: number;
@@ -33,7 +34,7 @@ export type QuestRules = {
 };
 export type QuestPending = { kind: "branch"; steps: number } | { kind: "shortcut"; steps: 0 };
 export type QuestStep = { from: string; to: string; kind: "walk" | "return" | "warp" | "stage" };
-export type QuestTrace = { steps: QuestStep[]; rewards: { label: string; points: number; tileId: string }[] };
+export type QuestTrace = { steps: QuestStep[]; rewards: { label: string; points: number; tileId: string; stepIndex?: number }[] };
 export type QuestState = {
   psaFragments?: number;
   psaCollectedTiles?: string[];
