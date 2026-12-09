@@ -16,7 +16,7 @@ export type QuestRankingData = {
   items: QuestProgress[]; own: QuestProgress | null; nextCursor: string | null;
   stages: { stage: number; count: number }[];
 };
-export const questGroups = { top: "最上位", upper: "上位", middle: "中間", lower: "下位" };
+export const questGroups = { top: "爆アド", upper: "アド", middle: "耐え", lower: "保証" };
 export const questFlags = {
   public: "全体公開", limited: "限定公開", subscriber: "サブスク限定",
   nibuichi_winner: "前日のニブイチ的中者限定", x_account_match: "Xアカウント一致",

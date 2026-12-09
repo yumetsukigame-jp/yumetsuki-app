@@ -36,7 +36,7 @@ export default function QuestArchivesPage() {
     <section className={styles.page}>
       <nav className={styles.nav}><Link href="/quest">現在のクエストへ</Link><Link href="/quest/guide">遊び方</Link></nav>
       <h1>クエストアーカイブ</h1>
-      <p>開催回を選んだときだけ、その回のあなたの記録とランキングを取得します。</p>
+      <p>過去の開催を選ぶと、星務報告書とランキングを見られます。</p>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <ul className={styles.ranking}>{data?.items.map(run => <li key={run.id}>
         <strong>{run.title}</strong><span>終了 {formatJstDateTime(new Date(run.endsAt))} ／ 参加 {run.summary?.total ?? 0}人</span>
@@ -49,7 +49,7 @@ export default function QuestArchivesPage() {
       <form className={`${styles.panel} ${styles.form}`} onSubmit={event => { event.preventDefault(); setSelected(runId.trim()); }}>
         <label>限定公開など、控えた開催回IDから選ぶ<input value={runId} required pattern="[a-zA-Z0-9_-]{1,128}" onChange={event => setRunId(event.target.value)} /></label>
         <button>この開催回を開く</button>
-        <p className={styles.small}>非公開の回は、参加済み・コードで解放済みの本人だけが開けます。IDの入力だけでは参加資格は得られません。</p>
+        <p className={styles.small}>限定開催の報告書は、参加した方や専用コードで開いた方が見られます。</p>
       </form>
       {selected && <button onClick={() => setSelected("")}>選択した報告書を閉じる</button>}
     </section>

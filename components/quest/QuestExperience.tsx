@@ -280,15 +280,15 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       <p className={styles.small}>{formatJstDateTime(new Date(run.startsAt))} 〜 {formatJstDateTime(new Date(run.endsAt))}</p>
       <p>公開範囲：{run.publicFlags.includes("public") ? "全体公開" : run.publicFlags.includes("limited") ? "限定公開" : "対象者限定"}</p>
       <p>参加条件：{run.publicFlags.filter(flag => flag !== "public").map(flag => questFlags[flag]).join(" ／ ") || "どなたでも参加できます"}</p>
-      <p className={styles.small}>参加無料。星ポイントはクエスト内の経験値で、通常ポイントや発送物には交換されません。</p>
-      {(run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>開催回ID：{run.id}。限定開催をアーカイブで参照するときに使用します。</p>}
-      <details><summary>この回の配布・評価ルール</summary>
-        <p>通常サイコロ：{run.rules.distribution.mode === "admin" ? `管理者が全体・個別に付与します。全体配布済みは累計${run.adminReleased ?? 0}個。途中参加でも未受取分を受け取れ、個別分との合計は${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "daily"
+      <p className={styles.small}>参加無料。星ポイントを集めるとレベルが上がります。</p>
+      {(run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>限定開催のアーカイブ用ID：{run.id}</p>}
+      <details><summary>サイコロの配布と評価</summary>
+        <p>通常サイコロ：{run.rules.distribution.mode === "admin" ? `開催者が配布します。１人最大${run.rules.maxTurns}個。` : run.rules.distribution.mode === "daily"
           ? `開始日分を含め、日本時間${run.rules.distribution.dailyStartHourJst}時の切り替えごとに１個。通算${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "interval"
           ? `開始時に${run.rules.distribution.intervalCount ?? 1}個、以後${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に１個ずつ、合計${run.rules.maxTurns}個を配布します。`}</p>
         {run.rules.distribution.mode === "schedule" && <ol>{run.rules.distribution.releaseAt.map((at, index) => <li key={index}>{formatJstDateTime(new Date(at))}</li>)}</ol>}
-        <p>１歩の星ポイント {run.rules.stepStarPoints} ／ {run.rules.levelPoints}ポイントごとにLv.＋１。評価点は現在地の進捗点＋{run.rules.levelScore}×（Lv.−１）。{run.rules.percentMax}点を100%として小数{run.rules.percentDecimals}桁で表示します。</p>
-        <p>最上位：塔の進捗点{run.rules.topMinProgress}以上かつLv.{run.rules.topMinLevel}以上。次に上位：評価点{run.rules.upperMin}以上、中間：{run.rules.middleMin}以上、それ以外は下位の順に判定します。</p>
+        <p>星ポイント{run.rules.levelPoints}ごとにレベルアップ。評価は、進んだマスとレベルで決まります。</p>
+        <p>「耐え」は{run.rules.middleMin}点、「アド」は{run.rules.upperMin}点から。「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
       </details>
     </details>
     {!archiveId && !rankingOnly && (!gameMode || !player) && distributionNotice}
@@ -331,8 +331,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             <summary>星務の詳細</summary>
             <p>{player.result ? "最終グループ" : "現在の星務評価"}</p>
             <strong className={styles.gradeTitle}>{grade && questGroups[grade]}</strong>
-            {!player.result && <small>現在の実績による暫定評価です。最終グループは開催終了後に確定します。</small>}
-            {evaluation?.naturalGroup !== grade && <p>月明かりの小径による中間への補填を適用しています。実績の評価点は変わりません。</p>}
+            {!player.result && <small>最終評価は開催終了後に確定します。</small>}
+            {evaluation?.naturalGroup !== grade && <p>月明かりの小径で「耐え」に昇格しました。</p>}
             <ol className={styles.gradeTrack} aria-label="星務評価の４グループ">
               {rankOrder.map((group, index) => <li key={group} data-grade={group} data-cleared={index < gradeIndex}
                 aria-current={group === grade ? "step" : undefined}>{questGroups[group]}</li>)}
@@ -348,14 +348,14 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <small>到達点を伸ばそう。{player.level < levelLimit && run.rules.levelScore > 0 && nextScore !== null && <>レベルでも１つ上がるごとに＋{run.rules.levelScore}点。</>}</small>
             </p>}
             {journeyOpen && nextGrade === "top" && <div className={styles.gradeGoal}>
-              <p>次は <strong>最上位</strong></p>
+              <p>次は <strong>{questGroups.top}</strong></p>
               <ul>
                 <li>{Number(player.tileId[1]) === 4 && questTile(player.tileId).progress >= run.rules.topMinProgress ? "✓" : "○"} 星見の塔・{run.rules.topMinProgress - questTile("s4-00").progress}マス目に到達</li>
                 <li>{player.level >= run.rules.topMinLevel ? "✓" : "○"} Lv.{run.rules.topMinLevel}
                   {player.level < run.rules.topMinLevel && `まで星ポイントあと ${(run.rules.topMinLevel - 1) * run.rules.levelPoints - player.starPoints}`}</li>
               </ul>
             </div>}
-            {journeyOpen && grade === "top" && <p>最上位に到達しました。</p>}
+            {journeyOpen && grade === "top" && <p>「爆アド」に到達しました。</p>}
             {!player.result && !journeyOpen && <p>最終グループは開催終了後に確定します。</p>}
             {goalDistance !== null && <p className={styles.gradeForecast}>
               {goalDistance === 0 ? <strong>星見の塔のゴールに到着</strong> : <>
@@ -365,10 +365,9 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             </p>}
             {likely && counts && forecast && <div className={styles.gradeForecast}>
               <p>終了見込み <strong>{questGroups[likely]}</strong>
-                <small>試算{forecast.samples}件中{Math.round(counts[likely] / forecast.samples * 100)}%で最も多いグループ。結果の保証ではありません。</small></p>
+                <small>配布予定のサイコロで遊んだ場合の目安です。</small></p>
               <details><summary>見込みの試算条件</summary>
                 <p>受け取り済み・配布予定のサイコロで遊んだ場合の目安です。今後の管理者による追加配布は含みません。</p>
-                <p>{forecast.policy}</p>
               </details>
             </div>}
             {!gameMode && scoreChange && <p className={styles.scoreChange}>{scoreChange}</p>}
@@ -378,11 +377,11 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <p className={styles.meterKey}><span>到達 {questTile(player.tileId).progress}点</span><span>レベル {(player.level-1)*run.rules.levelScore}点</span></p>
               <p>{player.level >= levelLimit ? "レベル上限に到達しました。星ポイントは引き続き記録されます。"
                 : `次のレベルまで星ポイント ${run.rules.levelPoints - player.starPoints % run.rules.levelPoints}`}</p>
-              {forecast && <p>終了見込みの達成率：中央値 {questPercent(forecast.median, run.rules)}% ／ 10〜90%の範囲 {questPercent(forecast.low, run.rules)}〜{questPercent(forecast.high, run.rules)}%（実績とは別の試算です）</p>}
+              {forecast && <p>終了時の達成率の目安：{questPercent(forecast.low, run.rules)}〜{questPercent(forecast.high, run.rules)}%</p>}
               <p>受け取り済み {player.normalGranted}個 ／ 配布待ちの受け取り分 {dueDice}個 ／ 今振れる分 {canRoll ? Math.max(0, player.normalGranted + dueDice - player.used) : 0}個</p>
               {player.result && <div className={styles.notice}>
                 <p>到達マス {questPositionLabel(player.result.tileId, run.rules.boardVersion)} ／ Lv.{player.result.level} ／ 使用{player.result.used}回</p>
-                {player.result.rescueUsed && <p>月明かりの小径を使用。補填は中間の下限までで、実績の評価点は変わりません。</p>}
+                {player.result.rescueUsed && <p>月明かりの小径を利用しました。</p>}
                 <p>旅の記念：{player.souvenirs.map(value => value === "starflower" ? "星咲きの花" : `第${value.slice(-1)}舞台への到達`).join("、") || "書斎で受けた星務"}</p>
               </div>}
               <p>星渡りの抜け道：{player.shortcut === "tracking" ? `１・２が５回続くと開放（${player.originalRolls.length}／５回）`
@@ -415,7 +414,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               {!gameMode && <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
               {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
                 {nextGrade !== "top" ? <strong>{questGroups[nextGrade]}まであと{nextScore}点</strong> : <>
-                  <strong>最上位へ：</strong>
+                  <strong>{questGroups.top}へ：</strong>
                   <span>{Number(player.tileId[1]) === 4 && questTile(player.tileId).progress >= run.rules.topMinProgress ? "✓" : "○"} 塔{run.rules.topMinProgress - questTile("s4-00").progress}マス目</span>
                   <span>{player.level >= run.rules.topMinLevel ? "✓" : "○"} Lv.{run.rules.topMinLevel}</span>
                 </>}
@@ -461,7 +460,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         </div>
         </div>
           <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
-            <p>条件を満たすと、最終評価を中間まで補えます。</p>
+            <p>最終評価が「保証」の場合、「耐え」に引き上げます。</p>
             {run.rules.rescue.enabled ? <>
               <p>この回の利用条件：{run.rules.rescue.fromTurn}回使用後、評価点{run.rules.rescue.belowScore}未満。救済権利を持つ方が１開催に１回使えます。</p>
               <p>救済権利：残り{player.rescueCredits} ／ {player.rescueUsed ? "小径は開通済みです" : "未使用"}</p>
@@ -480,7 +479,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                   onChange={event => setEventSource(event.target.value)}>{run.rules.rescue.eventSources.map(source => <option key={source} value={source}>{source === "nibuichi" ? "ニブイチ" : "狙い撃ち"}</option>)}</select></label>
                 <label>ニブイチの対象日（YYYY-MM-DD）／狙い撃ちの企画ID<input required value={eventId} onChange={event => setEventId(event.target.value)} maxLength={128} /></label>
                 <button disabled={busy || !!pending}>勝利結果を確認して救済を受け取る</button>
-                <p className={styles.small}>この開催期間内に確定した本人の勝利だけを照合します。ニブイチは的中記録の集計時刻、狙い撃ちは結果公開時刻が基準です。通常ポイントの受け取りとは別です。</p>
+                <p className={styles.small}>開催期間中に結果が確定した企画が対象です。</p>
               </form>}
             </> : <p>この開催ではイベント勝利・管理者付与の救済はありません。花壇の救済出口と星渡りの抜け道は盤面のルールとして利用できます。</p>}
           </details>
@@ -491,7 +490,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       {run.summary && <section className={styles.panel}><h2>開催全体の星務報告</h2>
         <p>全参加者 {run.summary.total}人 ／ {run.rules.maxTurns}回使用 {run.summary.completed}人</p>
         <div className={styles.report}><table><thead><tr><th>グループ</th><th>全参加者</th><th>{run.rules.maxTurns}回使用者のみ</th></tr></thead><tbody>
-          {(["top", "upper", "middle", "lower"] as const).map(group => <tr key={group}><th>{questGroups[group]}</th>
+          {rankOrder.map(group => <tr key={group}><th>{questGroups[group]}</th>
             <td>{run.summary!.groups[group]}人</td><td>{run.summary!.completedGroups[group]}人</td></tr>)}
         </tbody></table></div>
         <p>第３舞台到達 {run.summary.stages["3"]}人 ／ 第４舞台到達 {run.summary.stages["4"]}人（途中で戻った方も含む到達実績）</p>
