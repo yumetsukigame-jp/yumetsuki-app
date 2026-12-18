@@ -16,7 +16,7 @@ function resolve(state: QuestState, rules: QuestRules, random: () => number,
 export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSimulation["policy"] = "mixed",
   shortcutUse = true, seed = 20261123): QuestSimulation {
   const random = questRandom(seed);
-  const trackPsa = (rules.psaLimit ?? 0) > 0;
+  const trackPsa = (rules.psaLimit ?? 0) > 0 && !rules.psaRanking;
   const applyPsa = (previous: QuestState, next: QuestState) => {
     if (!trackPsa || previous === next) return next;
     const prize = applyQuestPsa(previous, next, 1);

@@ -19,7 +19,7 @@ function edge(from: { x: number; y: number }, to: { x: number; y: number }) {
 export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children }: {
   player: QuestPlayer | null; version: QuestRules["boardVersion"]; frames?: QuestStep[]; psaAvailable?: boolean;
   tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
-  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean } | null; children?: ReactNode;
+  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
 }) {
   const board = questBoard(version);
   const frame = frames?.at(-1);
@@ -94,12 +94,13 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
           <strong>✦ ＋{tileReward.points}</strong>{tileReward.label && <small>{tileReward.label}</small>}
         </div>;
       })()}
-      {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} data-festive={overlay.festive} role="status">
-        {overlay.kind === "dice" && <span className={styles.mapDie} aria-hidden="true">{overlay.detail ??
+      {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} data-festive={overlay.festive} data-cutin={!!overlay.cutIn} role="status">
+        {overlay.cutIn && <Image className={styles.cutInImage} src={overlay.cutIn} alt="" fill loading="eager" sizes="(max-width: 600px) 94vw, 520px" />}
+        {overlay.kind === "dice" && <span className={styles.mapDie} aria-hidden="true">{(overlay.cutIn ? undefined : overlay.detail) ??
           <span className={styles.dieCube}>{["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"].map(face => <span key={face}>{face}</span>)}</span>}
         </span>}
         <strong>{overlay.title}</strong>
-        {overlay.kind !== "dice" && overlay.detail && <small>{overlay.detail}</small>}
+        {(overlay.kind !== "dice" || overlay.cutIn) && overlay.detail && <small>{overlay.detail}</small>}
       </div>}
     </div>
     {selectedTile && <p className={styles.small}>

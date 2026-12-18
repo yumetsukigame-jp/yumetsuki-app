@@ -4,7 +4,7 @@ import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 import { FieldPath, getFirestore } from "firebase-admin/firestore";
 import { getYesterdayJST6 } from "./common/date";
 import { matchesXAccountRow } from "./common/normalize";
-import { advanceQuest, initialQuestState, questReleaseKeys, questResult, releasedQuestDice, QuestRuleError } from "./quest/engine";
+import { advanceQuest, initialQuestState, questNaturalGroup, questReleaseKeys, questResult, releasedQuestDice, QuestRuleError } from "./quest/engine";
 import { grantNanikaRightPlan } from "./nanikaGachaRights";
 import { applyQuestPsa } from "./quest/psa";
 import { forecastQuest, simulateQuest } from "./quest/simulation";
@@ -18,11 +18,13 @@ const menuSettings = db.doc("questConfig/menu");
 const deletions = db.doc("questConfig/deletions").collection("requests");
 type Tx = FirebaseFirestore.Transaction;
 type Snap = FirebaseFirestore.DocumentSnapshot;
+type SettlementPhase = "psa" | "upper" | "lower" | "results";
 type Run = Omit<QuestDraft, "accessCode"> & {
   version: number; state: QuestPublicRun["state"]; codeHash: string;
   simulation?: unknown; simulatedVersion?: number; confirmations?: string;
   adminReleased?: number;
   psaReservedCount?: number;
+  selection?: { phase: SettlementPhase; count: number; cursor?: { value: number; id: string } };
   closedAt?: number; cursor?: string; summary?: QuestSummary;
 };
 const fail = (message: string, code: functions.https.FunctionsErrorCode = "failed-precondition"): never => {
@@ -193,7 +195,7 @@ export const joinQuest = callable(async (raw, context) => {
     const reason = await participationReason(tx, run, actor, unlock);
     if (reason) fail(reason, "permission-denied");
     assertOpen(run, pointer, ref.id, Date.now());
-    const player: QuestPlayer = { ...initialQuestState(), publicId, normalGranted: 0, rescueGranted: 0,
+    const player: QuestPlayer = { ...initialQuestState(), psaFragments: 0, publicId, normalGranted: 0, rescueGranted: 0,
       displayName: String(user.get("displayName") || "星務の補佐役").slice(0, 50),
       result: null, eligibleAt: Date.now(), eligibility: run.publicFlags };
     tx.create(playerRef, player); writeProgress(tx, ref, player, false);
@@ -235,7 +237,7 @@ export const actQuest = callable(async (raw, context) => {
       next = { ...p, ...advanceQuest(p, d.action as QuestAction, run.rules, die, flowerDraw) };
       if (run.rules.psaLimit) {
         const taken = run.psaReservedCount ?? 0;
-        const prize = applyQuestPsa(p, next, run.rules.psaLimit - taken);
+        const prize = applyQuestPsa(p, next, run.rules.psaLimit - taken, run.rules.psaRanking);
         next.psaFragments = prize.fragments;
         if (prize.collected) next.psaCollectedTiles = [...(p.psaCollectedTiles ?? []), next.tileId];
         if (prize.newlyReserved || p.psaReserved) next.psaReserved = prize.reserved;
@@ -504,6 +506,39 @@ export const adminPublishQuest = callable(async (raw, context) => {
   });
 });
 
+async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReference, run: Run) {
+  const phases = ([
+    ...(run.rules.psaRanking && run.rules.psaLimit ? ["psa"] : []),
+    ...(run.rules.upperSeats ? ["upper"] : []),
+    ...(run.rules.lowerSeats ? ["lower"] : []),
+    "results",
+  ] as SettlementPhase[]);
+  const selection = run.selection ?? { phase: phases[0], count: 0 };
+  const { phase, cursor } = selection;
+  if (phase === "results") return false;
+  const field = phase === "psa" ? "psaFragments" : "score";
+  const direction = phase === "lower" ? "asc" : "desc";
+  const limit = (phase === "psa" ? run.rules.psaLimit : phase === "upper" ? run.rules.upperSeats : run.rules.lowerSeats) ?? 0;
+  let query = ref.collection("players").orderBy(field, direction).orderBy(FieldPath.documentId(), direction).limit(100);
+  if (cursor) query = query.startAfter(cursor.value, cursor.id);
+  const page = await tx.get(query);
+  let count = selection.count;
+  let done = page.size < 100;
+  for (const doc of page.docs) {
+    const player = doc.data() as QuestPlayer;
+    if (phase === "psa" && !(player.psaFragments ?? 0)) { done = true; break; }
+    if (phase === "psa" ? player.reachedStages.includes(4) :
+      questNaturalGroup(player, run.rules) === "top" || doc.get("quotaGroup")) continue;
+    tx.update(doc.ref, phase === "psa" ? { psaRankWinner: true } : { quotaGroup: phase });
+    if (++count >= limit) { done = true; break; }
+  }
+  const last = page.docs[page.docs.length - 1];
+  tx.update(ref, { state: "settling", closedAt: run.closedAt ?? Date.now(), selection: done
+    ? { phase: phases[phases.indexOf(phase) + 1], count: 0 }
+    : { phase, count, cursor: { value: last.get(field), id: last.id } } });
+  return true;
+}
+
 async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly: boolean) {
   return db.runTransaction(async tx => {
     const snapshot = await tx.get(ref);
@@ -513,17 +548,21 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
     if (run.state === "archived") return { complete: true, summary: run.summary };
     if (run.state !== "published" && run.state !== "settling") fail("公開済み開催を指定してください");
     if (!allowEarly && Date.now() < run.endsAt) fail("まだ開催中です");
+    if (await selectQuestWinners(tx, ref, run)) return { complete: false };
     let query = ref.collection("players").orderBy(FieldPath.documentId()).limit(100);
     if (run.cursor) query = query.startAfter(run.cursor);
     const page = await tx.get(query);
     const summary = structuredClone(run.summary ?? newSummary());
     const grants = new Map(await Promise.all(page.docs
-      .filter(doc => (run.rules.psaLimit ?? 0) > 0 && doc.get("psaReserved") === true && doc.get("psaTicketIssued") !== true &&
+      .filter(doc => (run.rules.psaLimit ?? 0) > 0 && doc.get(run.rules.psaRanking ? "psaRankWinner" : "psaReserved") === true && doc.get("psaTicketIssued") !== true &&
         !(doc.get("reachedStages") as number[]).includes(4))
       .map(async doc => [doc.id, await grantNanikaRightPlan(tx, doc.id, "psa")] as const)));
     for (const snapshot of page.docs) {
       const player = snapshot.data() as QuestPlayer;
       const result = questResult(player, run.rules);
+      if ((run.rules.upperSeats || run.rules.lowerSeats) && result.naturalGroup !== "top") {
+        result.group = (snapshot.get("quotaGroup") as "upper" | "lower" | undefined) ?? "middle";
+      }
       summary.total++; summary.groups[result.group]++;
       if (player.used === run.rules.maxTurns) { summary.completed++; summary.completedGroups[result.group]++; }
       for (const stage of player.reachedStages) summary.stages[String(stage)]++;

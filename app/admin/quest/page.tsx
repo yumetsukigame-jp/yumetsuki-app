@@ -56,7 +56,7 @@ function numberValue(value: string, label: string) {
   return Number(value);
 }
 function newForm() {
-  return { maxTurns: "14", workCalendar: true, psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
+  return { maxTurns: "14", workCalendar: true, psaRanking: true, upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
     flags: ["public"] as QuestFlag[], xText: "", accessCode: "",
     numbers: Object.fromEntries(Object.entries(recommendedNumbers).map(([key, value]) => [key, String(value)])) as Record<Numeric, string>,
     distribution: "" as "" | QuestRules["distribution"]["mode"], releaseAt: Array<string>(99).fill(""), dailyHour: "", intervalHours: "24", intervalCount: "1",
@@ -66,7 +66,7 @@ function newForm() {
 type Form = ReturnType<typeof newForm>;
 function fromRun(run: AdminRun): Form {
   const r = run.rules;
-  return { maxTurns: String(r.maxTurns), workCalendar: r.workCalendar ?? false, psaLimit: String(r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
+  return { maxTurns: String(r.maxTurns), workCalendar: r.workCalendar ?? false, psaRanking: r.psaRanking ?? false, upperSeats: String(r.upperSeats ?? 0), lowerSeats: String(r.lowerSeats ?? 0), psaLimit: String(r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
     startsAt: localJst(run.startsAt), endsAt: localJst(run.endsAt), flags: run.publicFlags,
     xText: run.xAccountList.join("\n"), accessCode: "",
     numbers: Object.fromEntries(Object.keys(numericFields).map(key => [key, String(r[key as Numeric])])) as Record<Numeric, string>,
@@ -99,7 +99,7 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   return { title: form.title, description: form.description, thumbnail: form.thumbnail,
     startsAt: parseJstDateTime(form.startsAt).getTime(), endsAt: parseJstDateTime(form.endsAt).getTime(),
     publicFlags: form.flags, xAccountList: form.xText.split(/\r?\n/).map(line => line.trim()).filter(Boolean), accessCode: form.accessCode,
-    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), ...numbers, distribution, rescue } };
+    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), psaRanking: form.psaRanking, upperSeats: numberValue(form.upperSeats, "アド人数枠"), lowerSeats: numberValue(form.lowerSeats, "保証人数枠"), ...numbers, distribution, rescue } };
 }
 export default function QuestAdminPage() {
   const [form, setForm] = useState(newForm);
@@ -297,7 +297,7 @@ export default function QuestAdminPage() {
           <input type="number" min={0} max={100000} required value={form.psaLimit}
             onChange={event => change("psaLimit", event.target.value)} />
         </label>
-        <p className={styles.small}>かけら５個で１人１枠。第４ステージ到達で失効します。枠が上限に達した後は、失効してもかけらの出現を再開しません。有効な枠だけを開催確定時にPSAガチャ権利として付与します。</p>
+        {!form.psaRanking && <p className={styles.small}>かけら５個で１人１枠。第４ステージ到達で失効します。枠が上限に達した後は、失効してもかけらの出現を再開しません。有効な枠だけを開催確定時にPSAガチャ権利として付与します。</p>}
         {Number(form.maxTurns) === 14 && <label className={styles.check}>
           <input type="checkbox" checked={form.workCalendar} onChange={event => change("workCalendar", event.target.checked)} />
           星務カレンダーを使う（火曜の歩数減・木曜と土曜の星手当）
@@ -305,6 +305,16 @@ export default function QuestAdminPage() {
         {Number(form.maxTurns) === 14 && <p className={styles.small}>
           曜日は実際の日付ではなく使用回数で進みます。第１週火曜だけ出目を半分に切り上げ、両週の木曜は星マス着地時に＋１、土曜は実際に歩いた１歩ごとに星＋１。金曜・日曜は演出のみです。
         </p>}
+        <label className={styles.check}><input type="checkbox" checked={form.psaRanking}
+          onChange={event => change("psaRanking", event.target.checked)} />PSAはかけらの順位で配布</label>
+        {form.psaRanking && <p className={styles.small}>かけら１個以上を集め、第４ステージに到達せずに終えた方から獲得数順で設定人数に付与します。同数は固定順です。</p>}
+        <div className={styles.fields}>
+          <label>アド人数枠<input type="number" min={0} max={100000} required value={form.upperSeats}
+            onChange={event => change("upperSeats", event.target.value)} /></label>
+          <label>保証人数枠<input type="number" min={0} max={100000} required value={form.lowerSeats}
+            onChange={event => change("lowerSeats", event.target.value)} /></label>
+        </div>
+        <p className={styles.small}>両方０なら従来の点数判定。人数枠を使う場合は爆アド確定者を除き、上からアド、残りの下から保証、ほかは耐えです。</p>
         <label>サイコロの使用上限<input type="number" min={1} max={99} required value={form.maxTurns}
           onChange={event => change("maxTurns",event.target.value)} /></label>
         <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>
@@ -364,12 +374,13 @@ export default function QuestAdminPage() {
         setConfirmed(false); setStatus("各２万件、６条件の試算を保存しました。");
       })}>保存した設定で分布を試算する</button>
       <p className={styles.small}>目標：最上位２%以下／上位約８%／中間約50%／下位約40%。</p>
-      {!!selected.rules.psaLimit && <p className={styles.small}>PSA５個達成率は、下位・中間の参加者のうち塔へ到達せず枠を確保して終える割合です。全員が14回使用する標準設定で約20%が目安です。開催全体の上限による先着締切は含みません。</p>}
-      {selected.simulation && <div className={styles.report}><table><thead><tr><th>分岐／抜け道</th>{Object.values(questGroups).map(label => <th key={label}>{label}</th>)}<th>庭到達</th><th>塔到達</th><th>救済使用</th>{!!selected.rules.psaLimit && <th>PSA５個達成（下位・中間）</th>}</tr></thead><tbody>
+      {!!selected.rules.psaLimit && !selected.rules.psaRanking && <p className={styles.small}>PSA５個達成率は、下位・中間の参加者のうち塔へ到達せず枠を確保して終える割合です。全員が14回使用する標準設定で約20%が目安です。開催全体の上限による先着締切は含みません。</p>}
+      {!!(selected.rules.upperSeats || selected.rules.lowerSeats) && <p>試算の４分類は評価点の目安です。人数枠は実際の参加者の順位で確定します。</p>}
+      {selected.simulation && <div className={styles.report}><table><thead><tr><th>分岐／抜け道</th>{Object.values(questGroups).map(label => <th key={label}>{label}</th>)}<th>庭到達</th><th>塔到達</th><th>救済使用</th>{!!selected.rules.psaLimit && !selected.rules.psaRanking && <th>PSA５個達成（下位・中間）</th>}</tr></thead><tbody>
         {selected.simulation.map(result => <tr key={`${result.policy}-${result.shortcutUse}`}><th>{{ bridge: "橋", flower: "花壇", mixed: "各50%" }[result.policy]}／{result.shortcutUse ? "使用" : "見送り"}</th>
           {(["top", "upper", "middle", "lower"] as const).map(group => <td key={group}>{(result.groups[group] / result.trials * 100).toFixed(2)}%</td>)}
           <td>{(result.stage3 / result.trials * 100).toFixed(2)}%</td><td>{(result.stage4 / result.trials * 100).toFixed(2)}%</td><td>{(result.rescued / result.trials * 100).toFixed(2)}%</td>
-          {!!selected.rules.psaLimit && <td>{result.psaTickets && result.groups.lower + result.groups.middle > 0
+          {!!selected.rules.psaLimit && !selected.rules.psaRanking && <td>{result.psaTickets && result.groups.lower + result.groups.middle > 0
             ? ((result.psaTickets.lower + result.psaTickets.middle) / (result.groups.lower + result.groups.middle) * 100).toFixed(2) + "%" : "—"}</td>}
         </tr>)}</tbody></table></div>}
       {selected.simulation?.some(result => result.groups.top / result.trials > .02) && <p className={styles.notice}>最上位２%を超える方針があります。境界と救済条件を再確認してください。</p>}

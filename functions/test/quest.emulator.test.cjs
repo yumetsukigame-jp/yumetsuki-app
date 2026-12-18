@@ -630,3 +630,72 @@ test("interval batches carry over to late joiners and concurrent claims grant ea
   await assert.rejects(call("adminReleaseQuestDice", { runId: ref.id, grantId: randomUUID(), count: 1,
     reason: "Emulator only", expectedTotal: 0 }));
 });
+
+test("rank settlement awards by fragments and fixes grade quotas without changing an existing top result", async () => {
+  const ref = await run({ rules: { ...rules, psaLimit: 1, psaRanking: true, upperSeats: 1, lowerSeats: 1 } });
+  const uids = await Promise.all(Array.from({ length: 4 }, () => join(ref)));
+  await Promise.all([
+    seed(ref, uids[0], { tileId: "s4-08", level: 15, starPoints: 168, reachedStages: [1, 2, 3, 4] }),
+    seed(ref, uids[1], { tileId: "s3-17", psaFragments: 2 }),
+    seed(ref, uids[2], { tileId: "s2-05", psaFragments: 6 }),
+    seed(ref, uids[3], { tileId: "s1-02", psaFragments: 4 }),
+  ]);
+  let response;
+  for (let i = 0; i < 6 && !response?.complete; i++) {
+    response = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  }
+  assert.equal(response.complete, true);
+  const results = await Promise.all(uids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.deepEqual(results.map(doc => doc.get("result.group")), ["top", "upper", "middle", "lower"]);
+  assert.equal((await db.doc(`nanikaGachaRights/${uids[2]}`).get()).get("psa"), 1);
+  assert.equal((await db.doc(`nanikaGachaRights/${uids[3]}`).get()).exists, false);
+  await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  assert.equal((await db.doc(`nanikaGachaRights/${uids[2]}`).get()).get("psa"), 1);
+});
+
+test("rank settlement paginates tied candidates and concurrent retries without duplicate rights", async () => {
+  const ref = await run({ rules: { ...rules, psaLimit: 103, psaRanking: true, upperSeats: 3, lowerSeats: 4 } });
+  const ids = Array.from({ length: 205 }, (_, index) => `rank-${ref.id}-${String(index).padStart(3, "0")}`);
+  const batch = db.batch();
+  for (const uid of ids) {
+    const player = { ...initialQuestState(), publicId: uid, displayName: "Test", normalGranted: 14,
+      rescueGranted: 0, result: null, eligibleAt: Date.now(), eligibility: ["public"],
+      psaFragments: 2, rescueUsed: true, used: 14 };
+    updateQuestScore(player, rules);
+    batch.set(ref.collection("players").doc(uid), player);
+  }
+  await batch.commit();
+  let complete = false;
+  for (let attempt = 0; attempt < 15 && !complete; attempt++) {
+    const responses = await Promise.all(Array.from({ length: 2 }, () =>
+      call("adminFinalizeQuest", { runId: ref.id, confirmed: true })));
+    complete = responses.some(response => response.complete);
+  }
+  assert.equal(complete, true);
+  const players = (await ref.collection("players").orderBy(admin.firestore.FieldPath.documentId()).get()).docs;
+  assert.equal(players.filter(doc => doc.get("psaTicketIssued")).length, 103);
+  assert.deepEqual(players.filter(doc => doc.get("psaTicketIssued")).map(doc => doc.id), ids.slice(-103));
+  assert.deepEqual(players.filter(doc => doc.get("result.group") === "upper").map(doc => doc.id), ids.slice(-3));
+  assert.deepEqual(players.filter(doc => doc.get("result.group") === "lower").map(doc => doc.id), ids.slice(0, 4));
+  const summary = (await ref.get()).get("summary");
+  assert.equal(summary.total, 205);
+  assert.deepEqual(summary.groups, { top: 0, upper: 3, middle: 198, lower: 4 });
+  await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  const rights = await Promise.all(ids.slice(-103).map(uid => db.doc(`nanikaGachaRights/${uid}`).get()));
+  assert.ok(rights.every(doc => doc.get("psa") === 1));
+});
+
+test("quota shortages prioritize upper and ranked PSA excludes empty or stage-four players", async () => {
+  const ref = await run({ rules: { ...rules, psaLimit: 10, psaRanking: true, upperSeats: 10, lowerSeats: 10 } });
+  const ids = await Promise.all(Array.from({ length: 3 }, () => join(ref)));
+  await seed(ref, ids[0], { tileId: "s4-00", reachedStages: [1, 2, 3, 4], psaFragments: 8 });
+  await seed(ref, ids[1], { psaFragments: 1 });
+  let response;
+  for (let attempt = 0; attempt < 10 && !response?.complete; attempt++) {
+    response = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  }
+  assert.equal(response.complete, true);
+  const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.ok(players.every(doc => doc.get("result.group") === "upper"));
+  assert.deepEqual(players.map(doc => doc.get("psaTicketIssued") === true), [false, true, false]);
+});

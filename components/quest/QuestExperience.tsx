@@ -49,7 +49,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const [clock, setClock] = useState(0);
   const [frames, setFrames] = useState<QuestStep[]>([]);
   const [tileReward, setTileReward] = useState<{ tileId: string; index: number; points: number; label?: string } | null>(null);
-  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean } | null>(null);
+  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean; cutIn?: string } | null>(null);
   const [scoreChange, setScoreChange] = useState("");
   const [boardFocus, setBoardFocus] = useState(0);
   const playArea = useRef<HTMLDivElement>(null);
@@ -117,11 +117,16 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         if (auth.currentUser?.uid !== actor) return;
         if (action === "roll" && !retry) {
           const day = questWorkday(run.rules, player.used + 1);
-          setOverlay({ title: day?.message ?? "星のサイコロ", kind: "dice", festive: day?.festive });
+          const cutIns = [
+            { title: "次で良い目を出す！", cutIn: "/quest/dice-cutin.jpg" },
+            { title: "１だけはダメだ……！", cutIn: "/quest/dice-cutin-prayer.jpg" },
+            { title: "星よ、力を貸して！", cutIn: "/quest/dice-cutin-starlight.jpg" },
+          ];
+          setOverlay({ ...cutIns[player.used % cutIns.length], detail: day?.message, kind: "dice", festive: day?.festive });
         }
         const [result] = await Promise.all([
           questCall<{ player: QuestPlayer; replay: boolean }>("actQuest", request),
-          action === "roll" && !retry && !reduced ? wait(720) : Promise.resolve(),
+          action === "roll" && !retry && !reduced ? wait(1080) : Promise.resolve(),
         ]);
         if (!current()) return;
         if (action === "roll") setConfirmedDie(result.player.lastDie);
@@ -185,7 +190,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         });
         const beforeGroup = questResult(player, run.rules).group;
         const afterGroup = questResult(result.player, run.rules).group;
-        const promoted = rankOrder.indexOf(afterGroup) > rankOrder.indexOf(beforeGroup);
+        const promoted = rankOrder.indexOf(afterGroup) > rankOrder.indexOf(beforeGroup) &&
+          (!(run.rules.upperSeats || run.rules.lowerSeats) || afterGroup === "top");
         setFrames([]);
         setView(previous => previous?.run?.id === run.id ? { ...previous, player: result.player, dueDice: 0, forecast: null } : previous);
         clearRequest(request, actor);
@@ -234,6 +240,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const counts = forecast?.groups;
   const likely = counts ? rankOrder.reduce((best, group) => counts[group] > counts[best] ? group : best) : null;
   const workday = run && player ? questWorkday(run.rules, player.used + 1) : null;
+  const quotaMode = !!(run?.rules.upperSeats || run?.rules.lowerSeats);
+  const rankedPsa = run?.rules.psaRanking === true;
   const dicePreview = canRoll && !busy && !pending && player && run
     ? Array.from({ length: 6 }, (_, index) => previewQuestRoll(player, run.rules, index + 1, run.psaRemaining ?? 0))
     : null;
@@ -251,13 +259,16 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const psaStatus = run && player && !!run.rules.psaLimit && <div className={styles.psaPanel}>
     <Image src="/quest/psa-fragment.png" alt="" width={42} height={42} />
     <strong>{player.psaTicketIssued ? "何かのPSAガチャ チケット獲得" : player.psaReserved
-      ? `PSAチケット枠を確保済み${settling ? " · 結果確定後に付与" : ""}` : `PSAのかけら ${player.psaFragments ?? 0}／${PSA_FRAGMENT_TARGET}`}</strong>
-    {!player.psaTicketIssued && <div className={styles.fragmentCollection} aria-hidden="true">
+      ? `PSAチケット枠を確保済み${settling ? " · 結果確定後に付与" : ""}` : rankedPsa ? `PSAのかけら ${player.psaFragments ?? 0}個` : `PSAのかけら ${player.psaFragments ?? 0}／${PSA_FRAGMENT_TARGET}`}</strong>
+    {!rankedPsa && !player.psaTicketIssued && <div className={styles.fragmentCollection} aria-hidden="true">
       {Array.from({ length: PSA_FRAGMENT_TARGET }, (_, index) =>
         <Image key={index} src="/quest/psa-fragment.png" alt="" width={24} height={24}
           data-filled={player.psaReserved || index < (player.psaFragments ?? 0)} />)}
     </div>}
     {player.psaTicketIssued ? <Link href="/nanika-gacha">何かのPSAガチャへ</Link>
+      : rankedPsa ? <small>{player.reachedStages.includes(4) ? "第４ステージ到達でかけらは失効しました。"
+        : player.result ? "今回はチケットの対象外でした。"
+        : `終了時にかけらの多い方から${run.rules.psaLimit}人。第４ステージで失効します。`}</small>
       : player.psaReserved ? !settling && <small>第４ステージに到達せずに開催を終えると付与されます。</small>
       : <small>{player.reachedStages.includes(4) ? "第４ステージ到達により、かけら・チケット枠は失効しました。"
         : player.result || completed || settling ? "PSAチケット枠は未確保です。"
@@ -288,7 +299,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           ? `開始時に${run.rules.distribution.intervalCount ?? 1}個、以後${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に１個ずつ、合計${run.rules.maxTurns}個を配布します。`}</p>
         {run.rules.distribution.mode === "schedule" && <ol>{run.rules.distribution.releaseAt.map((at, index) => <li key={index}>{formatJstDateTime(new Date(at))}</li>)}</ol>}
         <p>星ポイント{run.rules.levelPoints}ごとにレベルアップ。評価は、進んだマスとレベルで決まります。</p>
-        <p>「耐え」は{run.rules.middleMin}点、「アド」は{run.rules.upperMin}点から。「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
+        <p>{quotaMode ? `爆アド確定者を除き、評価点の上からアド${run.rules.upperSeats ?? 0}人、残りの下から保証${run.rules.lowerSeats ?? 0}人、その他は耐えです。人数枠は小径より優先します。同点は固定順です。`
+          : `「耐え」は${run.rules.middleMin}点、「アド」は${run.rules.upperMin}点から。`}「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
       </details>
     </details>
     {!archiveId && !rankingOnly && (!gameMode || !player) && distributionNotice}
@@ -332,7 +344,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             <p>{player.result ? "最終グループ" : "現在の星務評価"}</p>
             <strong className={styles.gradeTitle}>{grade && questGroups[grade]}</strong>
             {!player.result && <small>最終評価は開催終了後に確定します。</small>}
-            {evaluation?.naturalGroup !== grade && <p>月明かりの小径で「耐え」に昇格しました。</p>}
+            {!quotaMode && evaluation?.naturalGroup !== grade && <p>月明かりの小径で「耐え」に昇格しました。</p>}
             <ol className={styles.gradeTrack} aria-label="星務評価の４グループ">
               {rankOrder.map((group, index) => <li key={group} data-grade={group} data-cleared={index < gradeIndex}
                 aria-current={group === grade ? "step" : undefined}>{questGroups[group]}</li>)}
@@ -343,7 +355,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <span>使用 <strong>{player.used}／{run.rules.maxTurns}回</strong></span></p>
               {progressGauge}
             </>}
-            {journeyOpen && nextGrade && nextGrade !== "top" && <p className={styles.gradeGoal}>
+            {!quotaMode && journeyOpen && nextGrade && nextGrade !== "top" && <p className={styles.gradeGoal}>
               次は <strong>{questGroups[nextGrade]}</strong> まであと <strong>{nextScore}点</strong>
               <small>到達点を伸ばそう。{player.level < levelLimit && run.rules.levelScore > 0 && nextScore !== null && <>レベルでも１つ上がるごとに＋{run.rules.levelScore}点。</>}</small>
             </p>}
@@ -363,7 +375,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <small>ワープが決まった場合を含む盤面上の距離</small>
               </>}
             </p>}
-            {likely && counts && forecast && <div className={styles.gradeForecast}>
+            {!quotaMode && likely && counts && forecast && <div className={styles.gradeForecast}>
               <p>終了見込み <strong>{questGroups[likely]}</strong>
                 <small>配布予定のサイコロで遊んだ場合の目安です。</small></p>
               <details><summary>見込みの試算条件</summary>
@@ -391,7 +403,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         <div ref={playArea} className={styles.playArea}>
           {gameMode && <section className={`${styles.questOperation} ${styles.progressSummary}`} aria-label="現在の星務">
             <div className={styles.progressHeading}>
-              <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>
+              <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `${quotaMode ? "評価点の目安" : "現在"}：${questGroups[grade!]}`}</p>
               <strong>実績 {questPercent(player.score, run.rules)}%</strong>
             </div>
             {progressGauge}
@@ -400,7 +412,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <span>星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}</span>
             </div>
           </section>}
-          <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && (run.psaRemaining ?? 0) > 0 && !player.psaReserved && !player.reachedStages.includes(4)}>
+          <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
               {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}
@@ -412,13 +424,14 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <button type="button" disabled={busy} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
               </div>}
               {!gameMode && <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
-              {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
+              {!player.result && !settling && open && !completed && nextGrade && (!quotaMode || nextGrade === "top") && <div className={styles.operationGoal}>
                 {nextGrade !== "top" ? <strong>{questGroups[nextGrade]}まであと{nextScore}点</strong> : <>
                   <strong>{questGroups.top}へ：</strong>
                   <span>{Number(player.tileId[1]) === 4 && questTile(player.tileId).progress >= run.rules.topMinProgress ? "✓" : "○"} 塔{run.rules.topMinProgress - questTile("s4-00").progress}マス目</span>
                   <span>{player.level >= run.rules.topMinLevel ? "✓" : "○"} Lv.{run.rules.topMinLevel}</span>
                 </>}
               </div>}
+              {quotaMode && !player.result && <p className={styles.small}>アド・保証は開催終了時の順位で確定します。</p>}
               <p className={styles.operationCounts}>使用<strong>{player.used}／{run.rules.maxTurns}回</strong> · 振れる<strong>{canRoll ? availableDice : 0}個</strong></p>
               {!pending && (player.result ? <p className={styles.completion}>結果が確定しました。</p>
                 : settling ? <p className={styles.completion}>結果を集計中</p>
@@ -441,7 +454,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 {(!pending || busy) && <button className={styles.primary} disabled={busy || !!pending || !canRoll} onClick={() => void act("roll")}>星のサイコロを振る</button>}
               </div>}
             <div className={styles.questOperation}>
-              {dicePreview && <QuestDicePreview previews={dicePreview} psaEnabled={!!run.rules.psaLimit} />}
+              {dicePreview && <QuestDicePreview previews={dicePreview} psaEnabled={!!run.rules.psaLimit && !rankedPsa} />}
               {!archiveId && !pending && !completed && !settling && !!dueDice && <button disabled={busy || !open} onClick={() => void act("sync")}>サイコロ{dueDice}個を受け取る</button>}
               {!archiveId && !pending && open && player.pending?.kind === "branch" && <div className={styles.notice}><h3>進む道を選ぶ</h3><p>出目{player.lastDie}の残り{player.pending.steps}歩。同じターンを再開します。</p>
                 <button disabled={busy} onClick={() => void act("bridge")}>星の橋へ（塔を目指す）</button>
@@ -460,7 +473,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         </div>
         </div>
           <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
-            <p>最終評価が「保証」の場合、「耐え」に引き上げます。</p>
+            <p>{quotaMode ? "この開催の最終評価は順位の人数枠で確定します。" : "最終評価が「保証」の場合、「耐え」に引き上げます。"}</p>
             {run.rules.rescue.enabled ? <>
               <p>この回の利用条件：{run.rules.rescue.fromTurn}回使用後、評価点{run.rules.rescue.belowScore}未満。救済権利を持つ方が１開催に１回使えます。</p>
               <p>救済権利：残り{player.rescueCredits} ／ {player.rescueUsed ? "小径は開通済みです" : "未使用"}</p>

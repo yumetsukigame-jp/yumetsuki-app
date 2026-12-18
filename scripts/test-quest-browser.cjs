@@ -125,7 +125,7 @@ async function main() {
             player = input.action === "sync" ? { ...player, version: player.version + 1, trace: undefined }
               : { ...player, ...advanceQuest(player, input.action, run.rules, input.action === "roll" ? nextDie : undefined, 7) };
             if (run.rules.psaLimit) {
-              const prize = applyQuestPsa(previous, player, run.rules.psaLimit - psaReservedCount);
+              const prize = applyQuestPsa(previous, player, run.rules.psaLimit - psaReservedCount, run.rules.psaRanking);
               player.psaFragments = prize.fragments; player.psaReserved = prize.reserved;
               if (prize.collected) player.psaCollectedTiles = [...(previous.psaCollectedTiles ?? []), player.tileId];
               if (prize.newlyReserved) psaReservedCount++;
@@ -580,6 +580,46 @@ async function main() {
         await page.waitForFunction(() => ![...document.querySelectorAll("button")]
           .find(button => button.textContent === "星のサイコロを振る")?.disabled);
       };
+      const cutIns = [
+        ["次で良い目を出す！", "dice-cutin.jpg"],
+        ["１だけはダメだ……！", "dice-cutin-prayer.jpg"],
+        ["星よ、力を貸して！", "dice-cutin-starlight.jpg"],
+      ];
+      for (const width of [360, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        for (const [used, [title, image]] of cutIns.entries()) {
+          await showState({ used, tileId: "s1-01" }, { workCalendar: true, psaLimit: 0 });
+          nextDie = 1;
+          await roll.click();
+          const cutIn = page.locator('[data-overlay="dice"][data-cutin="true"]');
+          await cutIn.getByText(title, { exact: true }).waitFor();
+          await cutIn.locator("img").evaluate(element => element.decode());
+          assert.ok(decodeURIComponent(await cutIn.locator("img").getAttribute("src")).includes(image));
+          const box = await cutIn.boundingBox();
+          assert.ok(box.x >= 0 && box.x + box.width <= width + 1 && box.y >= 0 && box.y + box.height <= 844);
+          await waitForPlayback();
+          assert.equal(player.used, used + 1);
+          assert.equal(player.lastDie, 1);
+        }
+      }
+      await showState({ psaFragments: 5 }, { psaRanking: true, upperSeats: 1, lowerSeats: 1 }, 2);
+      await psaPanel.getByText("PSAのかけら 5個", { exact: true }).waitFor();
+      await page.getByText("評価点の目安：保証", { exact: true }).waitFor();
+      assert.equal(await page.getByText(/耐えまであと/).count(), 0);
+      await highlights.getByText(/PSAのかけら/).first().waitFor();
+      nextDie = 2;
+      await roll.click();
+      await waitForPlayback();
+      assert.equal(player.psaFragments, 6);
+      assert.equal(player.psaReserved, false);
+      await psaPanel.getByText("PSAのかけら 6個", { exact: true }).waitFor();
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await showState({}, { psaRanking: true });
+      nextDie = 1;
+      await roll.click();
+      await waitForPlayback();
+      assert.equal(player.used, 1);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
       for (const width of [360, 390]) {
         await page.setViewportSize({ width, height: 844 });
         await showState({ used: 1, tileId: "s1-01" }, { workCalendar: true, psaLimit: 0 });
@@ -793,6 +833,11 @@ async function main() {
       assert.equal(await page.locator('img').evaluateAll(images => images.filter(image => decodeURIComponent(image.src).includes("/quest/")).length), 8);
       await page.goto(`${base}/admin/quest`);
       await page.getByRole("heading", { name: "新規開催の設定" }).waitFor();
+      const psaRankToggle = page.getByLabel("PSAはかけらの順位で配布", { exact: true });
+      assert.equal(await psaRankToggle.isChecked(), true);
+      assert.equal(await page.getByLabel("アド人数枠", { exact: true }).inputValue(), "0");
+      assert.equal(await page.getByLabel("保証人数枠", { exact: true }).inputValue(), "0");
+      await psaRankToggle.uncheck();
       assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "0");
       await page.locator("summary").filter({ hasText: /^トップメニューの公開範囲$/ }).click();
       const menuSelect = page.getByRole("combobox", { name: "メニューのリンクを利用できる対象" });
@@ -852,6 +897,7 @@ async function main() {
       assert.equal(await publish.count(), 0);
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       await publish.waitFor();
+      assert.equal(await psaRankToggle.isChecked(), false, "Saved legacy reward mode must be retained");
       assert.equal(await calendarToggle.isChecked(), true);
       assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "2");
       assert.equal(await page.getByLabel("１レベル上がる星ポイント", { exact: true }).inputValue(), "15");
@@ -961,6 +1007,22 @@ async function main() {
       ]);
       await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
       assert.equal(adminRuns[0].rules.distribution.mode, "admin");
+      await psaRankToggle.check();
+      await page.getByLabel("アド人数枠", { exact: true }).fill("3");
+      await page.getByLabel("保証人数枠", { exact: true }).fill("4");
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith("/adminSaveQuest")),
+        page.getByRole("button", { name: "下書きを保存", exact: true }).click(),
+      ]);
+      await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
+      assert.equal(adminRuns[0].rules.psaRanking, true);
+      assert.equal(adminRuns[0].rules.upperSeats, 3);
+      assert.equal(adminRuns[0].rules.lowerSeats, 4);
+      await page.getByRole("button", { name: "新しい開催を作る", exact: true }).click();
+      await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
+      assert.equal(await psaRankToggle.isChecked(), true);
+      assert.equal(await page.getByLabel("アド人数枠", { exact: true }).inputValue(), "3");
+      assert.equal(await page.getByLabel("保証人数枠", { exact: true }).inputValue(), "4");
       await page.setViewportSize({ width: 390, height: 950 });
       await page.goto(`${base}/`);
       const menu = page.getByRole("link", { name: /^ゆめつきクエスト/ });

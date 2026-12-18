@@ -11,24 +11,24 @@ const fragmentTiles = new Set([
 
 export function isQuestPsaTile(tileId: string) { return fragmentTiles.has(tileId); }
 
-export function applyQuestPsa(previous: QuestState, next: QuestState, slots: number) {
+export function applyQuestPsa(previous: QuestState, next: QuestState, slots: number, ranked = false) {
   const fragments = previous.psaFragments ?? 0;
   if (next.reachedStages.includes(4) || questStage(next.tileId) === 4) return { fragments: 0, reserved: false, collected: false,
     lost: previous.psaReserved ? PSA_FRAGMENT_TARGET : fragments, newlyReserved: false };
   if (previous.psaReserved) return { fragments: 0, reserved: true, collected: false, lost: 0, newlyReserved: false };
 
   const steps = next.lastTrace?.steps ?? [];
-  const collected = slots > 0 && !next.pending &&
+  const collected = (ranked || slots > 0) && !next.pending &&
     fragmentTiles.has(next.tileId) && !(previous.psaCollectedTiles ?? []).includes(next.tileId) &&
     steps[steps.length - 1]?.kind === "walk";
-  const newlyReserved = collected && fragments + 1 >= PSA_FRAGMENT_TARGET;
+  const newlyReserved = !ranked && collected && fragments + 1 >= PSA_FRAGMENT_TARGET;
   return { fragments: newlyReserved ? 0 : fragments + Number(collected), reserved: newlyReserved,
     collected, lost: 0, newlyReserved };
 }
 
 export function previewQuestRoll(state: QuestState, rules: QuestRules, die: number, psaSlots: number) {
   const next = advanceQuest(state, "roll", rules, die);
-  const psa = applyQuestPsa(state, next, rules.psaLimit ? psaSlots : 0);
+  const psa = applyQuestPsa(state, next, rules.psaLimit ? psaSlots : 0, !!rules.psaRanking && !!rules.psaLimit);
   const special = new Map<string, number>();
   for (const reward of next.lastTrace?.rewards ?? []) {
     if (reward.label !== "移動") special.set(reward.label, (special.get(reward.label) ?? 0) + reward.points);

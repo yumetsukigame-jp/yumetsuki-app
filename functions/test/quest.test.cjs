@@ -192,6 +192,16 @@ test("invalid draft configuration and sample omissions cannot become a live run"
   assert.throws(() => validateQuestDraft({ ...draft, rules: { ...rules, topMinLevel: QUEST_LEVEL_LIMIT + 1 } }));
   assert.equal(validateQuestDraft(draft).rules.psaLimit, 0);
   assert.equal(validateQuestDraft({ ...draft, rules: { ...rules, psaLimit: 2 } }).rules.psaLimit, 2);
+  assert.equal(validateQuestDraft(draft).rules.psaRanking, false);
+  assert.equal(validateQuestDraft(draft).rules.upperSeats, 0);
+  assert.equal(validateQuestDraft(draft).rules.lowerSeats, 0);
+  const ranked = validateQuestDraft({ ...draft, rules: { ...rules, psaRanking: true, upperSeats: 3, lowerSeats: 4 } });
+  assert.equal(ranked.rules.psaRanking, true);
+  assert.equal(ranked.rules.upperSeats, 3);
+  assert.equal(ranked.rules.lowerSeats, 4);
+  for (const changes of [{ psaRanking: "true" }, { upperSeats: -1 }, { lowerSeats: 0.5 }, { upperSeats: 100001 }]) {
+    assert.throws(() => validateQuestDraft({ ...draft, rules: { ...rules, ...changes } }));
+  }
   const interval = { ...rules.distribution, mode: "interval", intervalHours: 3, intervalCount: 4 };
   assert.deepEqual(validateQuestDraft({ ...draft, rules: { ...rules, distribution: interval } }).rules.distribution, interval);
   for (const changes of [{ intervalHours: 0 }, { intervalHours: 0.5 }, { intervalHours: 8785 },
@@ -444,4 +454,19 @@ test("Thursday pays only fresh star landings and Saturday previews aggregate ste
   const tracked = { ...simulated };
   delete tracked.psaTickets;
   assert.deepEqual(tracked, simulateQuest({ ...calendarRun, psaLimit: 0 }, 100));
+});
+
+test("ranked PSA keeps collecting past five and ignores the first-come slot counter", () => {
+  const { applyQuestPsa } = require("../lib/quest/psa");
+  const start = state({ psaFragments: 5 });
+  const next = advanceQuest(start, "roll", rules, 2);
+  const result = applyQuestPsa(start, next, 0, true);
+  assert.equal(result.fragments, 6);
+  assert.equal(result.newlyReserved, false);
+  assert.equal(applyQuestPsa(start, next, 0).collected, false);
+  assert.equal(applyQuestPsa({ ...start, psaCollectedTiles: [next.tileId] }, next, 0, true).collected, false);
+  assert.equal(applyQuestPsa(start, { ...next, reachedStages: [1, 2, 3, 4] }, 0, true).fragments, 0);
+  const ranked = simulateQuest({ ...rules, psaRanking: true, psaLimit: 1 }, 100);
+  assert.equal(ranked.psaTickets, undefined, "A single-player simulation cannot estimate rank winners");
+  assert.deepEqual(ranked.groups, simulateQuest({ ...rules, psaLimit: 0 }, 100).groups);
 });

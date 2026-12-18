@@ -5,6 +5,9 @@ export type QuestRules = {
   maxTurns: number;
   workCalendar?: boolean;
   psaLimit?: number;
+  psaRanking?: boolean;
+  upperSeats?: number;
+  lowerSeats?: number;
   stepStarPoints: number;
   levelPoints: number;
   levelScore: number;
