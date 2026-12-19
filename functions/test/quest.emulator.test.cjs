@@ -631,7 +631,7 @@ test("interval batches carry over to late joiners and concurrent claims grant ea
     reason: "Emulator only", expectedTotal: 0 }));
 });
 
-test("rank settlement awards by fragments and fixes grade quotas without changing an existing top result", async () => {
+test("rank settlement awards by fragments and counts top toward the upper minimum without capping lower", async () => {
   const ref = await run({ rules: { ...rules, psaLimit: 1, psaRanking: true, upperSeats: 1, lowerSeats: 1 } });
   const uids = await Promise.all(Array.from({ length: 4 }, () => join(ref)));
   await Promise.all([
@@ -646,14 +646,14 @@ test("rank settlement awards by fragments and fixes grade quotas without changin
   }
   assert.equal(response.complete, true);
   const results = await Promise.all(uids.map(uid => ref.collection("players").doc(uid).get()));
-  assert.deepEqual(results.map(doc => doc.get("result.group")), ["top", "upper", "middle", "lower"]);
+  assert.deepEqual(results.map(doc => doc.get("result.group")), ["top", "middle", "lower", "lower"]);
   assert.equal((await db.doc(`nanikaGachaRights/${uids[2]}`).get()).get("psa"), 1);
   assert.equal((await db.doc(`nanikaGachaRights/${uids[3]}`).get()).exists, false);
   await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
   assert.equal((await db.doc(`nanikaGachaRights/${uids[2]}`).get()).get("psa"), 1);
 });
 
-test("rank settlement paginates tied candidates and concurrent retries without duplicate rights", async () => {
+test("minimum settlement paginates tied candidates and concurrent retries without duplicate rights", async () => {
   const ref = await run({ rules: { ...rules, psaLimit: 103, psaRanking: true, upperSeats: 3, lowerSeats: 4 } });
   const ids = Array.from({ length: 205 }, (_, index) => `rank-${ref.id}-${String(index).padStart(3, "0")}`);
   const batch = db.batch();
@@ -685,7 +685,7 @@ test("rank settlement paginates tied candidates and concurrent retries without d
   assert.ok(rights.every(doc => doc.get("psa") === 1));
 });
 
-test("quota shortages prioritize upper and ranked PSA excludes empty or stage-four players", async () => {
+test("minimum shortages prioritize upper and ranked PSA excludes empty or stage-four players", async () => {
   const ref = await run({ rules: { ...rules, psaLimit: 10, psaRanking: true, upperSeats: 10, lowerSeats: 10 } });
   const ids = await Promise.all(Array.from({ length: 3 }, () => join(ref)));
   await seed(ref, ids[0], { tileId: "s4-00", reachedStages: [1, 2, 3, 4], psaFragments: 8 });
@@ -698,4 +698,76 @@ test("quota shortages prioritize upper and ranked PSA excludes empty or stage-fo
   const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
   assert.ok(players.every(doc => doc.get("result.group") === "upper"));
   assert.deepEqual(players.map(doc => doc.get("psaTicketIssued") === true), [false, true, false]);
+});
+
+async function settleMinimumRun(ref) {
+  let response;
+  for (let attempt = 0; attempt < 30 && !response?.complete; attempt++) {
+    response = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  }
+  assert.equal(response.complete, true);
+  return (await ref.collection("players").get()).docs;
+}
+
+test("minimums retain all score-qualified upper and lower players, and unmodified middle players", async () => {
+  const ref = await run({ rules: { ...rules, upperSeats: 2, lowerSeats: 2 } });
+  const changes = [
+    { tileId: "s4-08", starPoints: 168, reachedStages: [1, 2, 3, 4] },
+    { tileId: "s4-00", starPoints: 60 }, { tileId: "s4-00", starPoints: 72 },
+    { tileId: "s3-15" }, { tileId: "s1-01" }, { tileId: "s1-02" }, { tileId: "s1-03" },
+  ];
+  const ids = await Promise.all(changes.map(() => join(ref)));
+  await Promise.all(ids.map((uid, index) => seed(ref, uid, changes[index])));
+  await settleMinimumRun(ref);
+  const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.deepEqual(players.map(doc => doc.get("result.group")), ["top", "upper", "upper", "middle", "lower", "lower", "lower"]);
+  assert.deepEqual((await ref.get()).get("summary.groups"), { top: 1, upper: 2, middle: 1, lower: 3 });
+});
+
+test("upper shortages promote only the deficit and leave the remaining score-based lower group intact", async () => {
+  const ref = await run({ rules: { ...rules, upperSeats: 2, lowerSeats: 0 } });
+  const ids = await Promise.all(Array.from({ length: 4 }, () => join(ref)));
+  await Promise.all(ids.map((uid, index) => seed(ref, uid, { tileId: `s1-0${index + 1}` })));
+  await settleMinimumRun(ref);
+  const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.deepEqual(players.map(doc => doc.get("result.group")), ["lower", "lower", "upper", "upper"]);
+});
+
+test("lower shortages can demote surplus upper players but never top or the upper minimum", async () => {
+  for (const upperSeats of [3, 5]) {
+    const ref = await run({ rules: { ...rules, upperSeats, lowerSeats: 2 } });
+    const ids = await Promise.all(Array.from({ length: 5 }, () => join(ref)));
+    await seed(ref, ids[0], { tileId: "s4-08", starPoints: 168, reachedStages: [1, 2, 3, 4] });
+    await Promise.all(ids.slice(1).map((uid, index) => seed(ref, uid, { tileId: "s4-00", starPoints: 36 + index * 12 })));
+    await settleMinimumRun(ref);
+    const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+    assert.deepEqual(players.map(doc => doc.get("result.group")), upperSeats === 3
+      ? ["top", "lower", "lower", "upper", "upper"] : ["top", "upper", "upper", "upper", "upper"]);
+  }
+});
+
+test("only a lower minimum shortage overrides rescue; other rescued players retain middle", async () => {
+  const ref = await run({ rules: { ...rules, lowerSeats: 1 } });
+  const ids = await Promise.all(Array.from({ length: 3 }, () => join(ref)));
+  await Promise.all(ids.map((uid, index) => seed(ref, uid, { tileId: `s1-0${index + 1}`, rescueUsed: true })));
+  await settleMinimumRun(ref);
+  const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.deepEqual(players.map(doc => doc.get("result.group")), ["lower", "middle", "middle"]);
+  assert.ok(players.every(doc => doc.get("result.rescueUsed") === true));
+});
+
+test("unfinished fixed-seat settlement restarts its counts and clears old selections without repeating PSA rights", async () => {
+  const ref = await run({ rules: { ...rules, upperSeats: 1, lowerSeats: 1, psaLimit: 1 } });
+  const ids = await Promise.all(Array.from({ length: 2 }, () => join(ref)));
+  await seed(ref, ids[0], { tileId: "s1-01", quotaGroup: "upper", psaReserved: true, psaTicketIssued: true });
+  await seed(ref, ids[1], { tileId: "s4-00", starPoints: 60, quotaGroup: "lower" });
+  await db.doc(`nanikaGachaRights/${ids[0]}`).set({ psa: 1 });
+  await ref.update({ state: "settling", selection: { phase: "results", count: 0 }, cursor: ids[0],
+    summary: { total: 1, groups: { top: 0, upper: 1, middle: 0, lower: 0 },
+      completed: 0, completedGroups: { top: 0, upper: 0, middle: 0, lower: 0 }, stages: { 1: 1, 2: 0, 3: 0, 4: 0 } } });
+  await settleMinimumRun(ref);
+  const players = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.deepEqual(players.map(doc => doc.get("result.group")), ["lower", "upper"]);
+  assert.equal((await ref.get()).get("summary.total"), 2);
+  assert.equal((await db.doc(`nanikaGachaRights/${ids[0]}`).get()).get("psa"), 1);
 });

@@ -1,10 +1,10 @@
 import * as admin from "firebase-admin";
 import * as functions from "firebase-functions/v1";
 import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { FieldPath, getFirestore } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getYesterdayJST6 } from "./common/date";
 import { matchesXAccountRow } from "./common/normalize";
-import { advanceQuest, initialQuestState, questNaturalGroup, questReleaseKeys, questResult, releasedQuestDice, QuestRuleError } from "./quest/engine";
+import { advanceQuest, initialQuestState, questReleaseKeys, questResult, releasedQuestDice, QuestRuleError } from "./quest/engine";
 import { grantNanikaRightPlan } from "./nanikaGachaRights";
 import { applyQuestPsa } from "./quest/psa";
 import { forecastQuest, simulateQuest } from "./quest/simulation";
@@ -18,13 +18,13 @@ const menuSettings = db.doc("questConfig/menu");
 const deletions = db.doc("questConfig/deletions").collection("requests");
 type Tx = FirebaseFirestore.Transaction;
 type Snap = FirebaseFirestore.DocumentSnapshot;
-type SettlementPhase = "psa" | "upper" | "lower" | "results";
+type SettlementPhase = "counts" | "psa" | "upper" | "lower" | "results";
 type Run = Omit<QuestDraft, "accessCode"> & {
   version: number; state: QuestPublicRun["state"]; codeHash: string;
   simulation?: unknown; simulatedVersion?: number; confirmations?: string;
   adminReleased?: number;
   psaReservedCount?: number;
-  selection?: { phase: SettlementPhase; count: number; cursor?: { value: number; id: string } };
+  selection?: { phase: SettlementPhase; count: number; totals?: { upper: number; lower: number }; cursor?: { value: number; id: string } };
   closedAt?: number; cursor?: string; summary?: QuestSummary;
 };
 const fail = (message: string, code: functions.https.FunctionsErrorCode = "failed-precondition"): never => {
@@ -507,18 +507,43 @@ export const adminPublishQuest = callable(async (raw, context) => {
 });
 
 async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReference, run: Run) {
+  const minimums = !!(run.rules.upperSeats || run.rules.lowerSeats);
   const phases = ([
+    ...(minimums ? ["counts"] : []),
     ...(run.rules.psaRanking && run.rules.psaLimit ? ["psa"] : []),
     ...(run.rules.upperSeats ? ["upper"] : []),
     ...(run.rules.lowerSeats ? ["lower"] : []),
     "results",
   ] as SettlementPhase[]);
-  const selection = run.selection ?? { phase: phases[0], count: 0 };
+  const restart = minimums && !!run.selection && !run.selection.totals && run.selection.phase !== "counts";
+  const selection: NonNullable<Run["selection"]> = restart ? { phase: "counts", count: 0 } : run.selection ?? { phase: phases[0], count: 0 };
   const { phase, cursor } = selection;
+  const totals = { ...selection.totals ?? { upper: 0, lower: 0 } };
   if (phase === "results") return false;
+  if (phase === "counts") {
+    let query = ref.collection("players").orderBy(FieldPath.documentId()).limit(100);
+    if (cursor) query = query.startAfter(cursor.id);
+    const page = await tx.get(query);
+    for (const doc of page.docs) {
+      const group = questResult(doc.data() as QuestPlayer, run.rules).group;
+      if (group === "top" || group === "upper") totals.upper++;
+      if (group === "lower") totals.lower++;
+      if (doc.get("quotaGroup")) tx.update(doc.ref, { quotaGroup: FieldValue.delete() });
+    }
+    const last = page.docs[page.size - 1];
+    tx.update(ref, { state: "settling", closedAt: run.closedAt ?? Date.now(),
+      ...(restart ? { cursor: "", summary: newSummary() } : {}),
+      selection: page.size < 100 ? { phase: phases[1], count: 0, totals }
+        : { phase, count: 0, totals, cursor: { value: 0, id: last!.id } } });
+    return true;
+  }
   const field = phase === "psa" ? "psaFragments" : "score";
   const direction = phase === "lower" ? "asc" : "desc";
   const limit = (phase === "psa" ? run.rules.psaLimit : phase === "upper" ? run.rules.upperSeats : run.rules.lowerSeats) ?? 0;
+  if (phase !== "psa" && totals[phase] >= limit) {
+    tx.update(ref, { selection: { phase: phases[phases.indexOf(phase) + 1], count: 0, totals } });
+    return true;
+  }
   let query = ref.collection("players").orderBy(field, direction).orderBy(FieldPath.documentId(), direction).limit(100);
   if (cursor) query = query.startAfter(cursor.value, cursor.id);
   const page = await tx.get(query);
@@ -527,15 +552,23 @@ async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReferen
   for (const doc of page.docs) {
     const player = doc.data() as QuestPlayer;
     if (phase === "psa" && !(player.psaFragments ?? 0)) { done = true; break; }
+    const group = questResult(player, run.rules).group;
     if (phase === "psa" ? player.reachedStages.includes(4) :
-      questNaturalGroup(player, run.rules) === "top" || doc.get("quotaGroup")) continue;
+      group === "top" || doc.get("quotaGroup") || group === phase) continue;
+    if (phase === "lower" && group === "upper" && totals.upper <= (run.rules.upperSeats ?? 0)) continue;
     tx.update(doc.ref, phase === "psa" ? { psaRankWinner: true } : { quotaGroup: phase });
-    if (++count >= limit) { done = true; break; }
+    if (phase === "psa") count++;
+    else {
+      totals[phase]++;
+      if (phase === "upper" && group === "lower") totals.lower--;
+      if (phase === "lower" && group === "upper") totals.upper--;
+    }
+    if ((phase === "psa" ? count : totals[phase]) >= limit) { done = true; break; }
   }
   const last = page.docs[page.docs.length - 1];
   tx.update(ref, { state: "settling", closedAt: run.closedAt ?? Date.now(), selection: done
-    ? { phase: phases[phases.indexOf(phase) + 1], count: 0 }
-    : { phase, count, cursor: { value: last.get(field), id: last.id } } });
+    ? { phase: phases[phases.indexOf(phase) + 1], count: 0, totals }
+    : { phase, count, totals, cursor: { value: last.get(field), id: last.id } } });
   return true;
 }
 
@@ -561,7 +594,7 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
       const player = snapshot.data() as QuestPlayer;
       const result = questResult(player, run.rules);
       if ((run.rules.upperSeats || run.rules.lowerSeats) && result.naturalGroup !== "top") {
-        result.group = (snapshot.get("quotaGroup") as "upper" | "lower" | undefined) ?? "middle";
+        result.group = (snapshot.get("quotaGroup") as "upper" | "lower" | undefined) ?? result.group;
       }
       summary.total++; summary.groups[result.group]++;
       if (player.used === run.rules.maxTurns) { summary.completed++; summary.completedGroups[result.group]++; }

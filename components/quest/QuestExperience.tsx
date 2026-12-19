@@ -299,7 +299,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           ? `開始時に${run.rules.distribution.intervalCount ?? 1}個、以後${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に１個ずつ、合計${run.rules.maxTurns}個を配布します。`}</p>
         {run.rules.distribution.mode === "schedule" && <ol>{run.rules.distribution.releaseAt.map((at, index) => <li key={index}>{formatJstDateTime(new Date(at))}</li>)}</ol>}
         <p>星ポイント{run.rules.levelPoints}ごとにレベルアップ。評価は、進んだマスとレベルで決まります。</p>
-        <p>{quotaMode ? `爆アド確定者を除き、評価点の上からアド${run.rules.upperSeats ?? 0}人、残りの下から保証${run.rules.lowerSeats ?? 0}人、その他は耐えです。人数枠は小径より優先します。同点は固定順です。`
+        <p>{quotaMode ? `点数による評価を基準に、アド以上が最低${run.rules.upperSeats ?? 0}人、保証以下が最低${run.rules.lowerSeats ?? 0}人となるよう不足分だけ補います。爆アドはアド以上に含みます。保証が不足した場合は低い点数から変更しますが、爆アドとアド以上の最低人数は守ります。人数不足時はアド以上を優先し、保証の最低人数は小径より優先します。同点は固定順です。`
           : `「耐え」は${run.rules.middleMin}点、「アド」は${run.rules.upperMin}点から。`}「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
       </details>
     </details>
@@ -344,7 +344,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             <p>{player.result ? "最終グループ" : "現在の星務評価"}</p>
             <strong className={styles.gradeTitle}>{grade && questGroups[grade]}</strong>
             {!player.result && <small>最終評価は開催終了後に確定します。</small>}
-            {!quotaMode && evaluation?.naturalGroup !== grade && <p>月明かりの小径で「耐え」に昇格しました。</p>}
+            {evaluation?.naturalGroup === "lower" && grade === "middle" && player.rescueUsed && <p>月明かりの小径で「耐え」に昇格しました。</p>}
             <ol className={styles.gradeTrack} aria-label="星務評価の４グループ">
               {rankOrder.map((group, index) => <li key={group} data-grade={group} data-cleared={index < gradeIndex}
                 aria-current={group === grade ? "step" : undefined}>{questGroups[group]}</li>)}
@@ -355,7 +355,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <span>使用 <strong>{player.used}／{run.rules.maxTurns}回</strong></span></p>
               {progressGauge}
             </>}
-            {!quotaMode && journeyOpen && nextGrade && nextGrade !== "top" && <p className={styles.gradeGoal}>
+            {journeyOpen && nextGrade && nextGrade !== "top" && <p className={styles.gradeGoal}>
               次は <strong>{questGroups[nextGrade]}</strong> まであと <strong>{nextScore}点</strong>
               <small>到達点を伸ばそう。{player.level < levelLimit && run.rules.levelScore > 0 && nextScore !== null && <>レベルでも１つ上がるごとに＋{run.rules.levelScore}点。</>}</small>
             </p>}
@@ -424,14 +424,14 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <button type="button" disabled={busy} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
               </div>}
               {!gameMode && <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
-              {!player.result && !settling && open && !completed && nextGrade && (!quotaMode || nextGrade === "top") && <div className={styles.operationGoal}>
+              {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
                 {nextGrade !== "top" ? <strong>{questGroups[nextGrade]}まであと{nextScore}点</strong> : <>
                   <strong>{questGroups.top}へ：</strong>
                   <span>{Number(player.tileId[1]) === 4 && questTile(player.tileId).progress >= run.rules.topMinProgress ? "✓" : "○"} 塔{run.rules.topMinProgress - questTile("s4-00").progress}マス目</span>
                   <span>{player.level >= run.rules.topMinLevel ? "✓" : "○"} Lv.{run.rules.topMinLevel}</span>
                 </>}
               </div>}
-              {quotaMode && !player.result && <p className={styles.small}>アド・保証は開催終了時の順位で確定します。</p>}
+              {quotaMode && !player.result && <p className={styles.small}>最低人数の不足分は開催終了時に補います。</p>}
               <p className={styles.operationCounts}>使用<strong>{player.used}／{run.rules.maxTurns}回</strong> · 振れる<strong>{canRoll ? availableDice : 0}個</strong></p>
               {!pending && (player.result ? <p className={styles.completion}>結果が確定しました。</p>
                 : settling ? <p className={styles.completion}>結果を集計中</p>
@@ -473,7 +473,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         </div>
         </div>
           <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
-            <p>{quotaMode ? "この開催の最終評価は順位の人数枠で確定します。" : "最終評価が「保証」の場合、「耐え」に引き上げます。"}</p>
+            <p>最終評価が「保証」の場合、「耐え」に引き上げます。{quotaMode && "保証の最低人数を補う場合は、そちらが優先されます。"}</p>
             {run.rules.rescue.enabled ? <>
               <p>この回の利用条件：{run.rules.rescue.fromTurn}回使用後、評価点{run.rules.rescue.belowScore}未満。救済権利を持つ方が１開催に１回使えます。</p>
               <p>救済権利：残り{player.rescueCredits} ／ {player.rescueUsed ? "小径は開通済みです" : "未使用"}</p>

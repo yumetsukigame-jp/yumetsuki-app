@@ -605,7 +605,8 @@ async function main() {
       await showState({ psaFragments: 5 }, { psaRanking: true, upperSeats: 1, lowerSeats: 1 }, 2);
       await psaPanel.getByText("PSAのかけら 5個", { exact: true }).waitFor();
       await page.getByText("評価点の目安：保証", { exact: true }).waitFor();
-      assert.equal(await page.getByText(/耐えまであと/).count(), 0);
+      await page.getByText("耐えまであと52点", { exact: true }).waitFor();
+      await page.getByText("最低人数の不足分は開催終了時に補います。", { exact: true }).waitFor();
       await highlights.getByText(/PSAのかけら/).first().waitFor();
       nextDie = 2;
       await roll.click();
@@ -835,8 +836,9 @@ async function main() {
       await page.getByRole("heading", { name: "新規開催の設定" }).waitFor();
       const psaRankToggle = page.getByLabel("PSAはかけらの順位で配布", { exact: true });
       assert.equal(await psaRankToggle.isChecked(), true);
-      assert.equal(await page.getByLabel("アド人数枠", { exact: true }).inputValue(), "0");
-      assert.equal(await page.getByLabel("保証人数枠", { exact: true }).inputValue(), "0");
+      assert.equal(await page.getByLabel("アド以上の最低人数", { exact: true }).inputValue(), "0");
+      assert.equal(await page.getByLabel("保証以下の最低人数", { exact: true }).inputValue(), "0");
+      await page.getByText(/設定人数は上限ではありません/).waitFor();
       await psaRankToggle.uncheck();
       assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "0");
       await page.locator("summary").filter({ hasText: /^トップメニューの公開範囲$/ }).click();
@@ -1008,8 +1010,8 @@ async function main() {
       await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
       assert.equal(adminRuns[0].rules.distribution.mode, "admin");
       await psaRankToggle.check();
-      await page.getByLabel("アド人数枠", { exact: true }).fill("3");
-      await page.getByLabel("保証人数枠", { exact: true }).fill("4");
+      await page.getByLabel("アド以上の最低人数", { exact: true }).fill("3");
+      await page.getByLabel("保証以下の最低人数", { exact: true }).fill("4");
       await Promise.all([
         page.waitForResponse(response => response.url().endsWith("/adminSaveQuest")),
         page.getByRole("button", { name: "下書きを保存", exact: true }).click(),
@@ -1021,8 +1023,8 @@ async function main() {
       await page.getByRole("button", { name: "新しい開催を作る", exact: true }).click();
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       assert.equal(await psaRankToggle.isChecked(), true);
-      assert.equal(await page.getByLabel("アド人数枠", { exact: true }).inputValue(), "3");
-      assert.equal(await page.getByLabel("保証人数枠", { exact: true }).inputValue(), "4");
+      assert.equal(await page.getByLabel("アド以上の最低人数", { exact: true }).inputValue(), "3");
+      assert.equal(await page.getByLabel("保証以下の最低人数", { exact: true }).inputValue(), "4");
       await page.setViewportSize({ width: 390, height: 950 });
       await page.goto(`${base}/`);
       const menu = page.getByRole("link", { name: /^ゆめつきクエスト/ });

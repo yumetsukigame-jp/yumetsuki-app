@@ -99,7 +99,7 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   return { title: form.title, description: form.description, thumbnail: form.thumbnail,
     startsAt: parseJstDateTime(form.startsAt).getTime(), endsAt: parseJstDateTime(form.endsAt).getTime(),
     publicFlags: form.flags, xAccountList: form.xText.split(/\r?\n/).map(line => line.trim()).filter(Boolean), accessCode: form.accessCode,
-    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), psaRanking: form.psaRanking, upperSeats: numberValue(form.upperSeats, "アド人数枠"), lowerSeats: numberValue(form.lowerSeats, "保証人数枠"), ...numbers, distribution, rescue } };
+    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), psaRanking: form.psaRanking, upperSeats: numberValue(form.upperSeats, "アド以上の最低人数"), lowerSeats: numberValue(form.lowerSeats, "保証以下の最低人数"), ...numbers, distribution, rescue } };
 }
 export default function QuestAdminPage() {
   const [form, setForm] = useState(newForm);
@@ -309,12 +309,12 @@ export default function QuestAdminPage() {
           onChange={event => change("psaRanking", event.target.checked)} />PSAはかけらの順位で配布</label>
         {form.psaRanking && <p className={styles.small}>かけら１個以上を集め、第４ステージに到達せずに終えた方から獲得数順で設定人数に付与します。同数は固定順です。</p>}
         <div className={styles.fields}>
-          <label>アド人数枠<input type="number" min={0} max={100000} required value={form.upperSeats}
+          <label>アド以上の最低人数<input type="number" min={0} max={100000} required value={form.upperSeats}
             onChange={event => change("upperSeats", event.target.value)} /></label>
-          <label>保証人数枠<input type="number" min={0} max={100000} required value={form.lowerSeats}
+          <label>保証以下の最低人数<input type="number" min={0} max={100000} required value={form.lowerSeats}
             onChange={event => change("lowerSeats", event.target.value)} /></label>
         </div>
-        <p className={styles.small}>両方０なら従来の点数判定。人数枠を使う場合は爆アド確定者を除き、上からアド、残りの下から保証、ほかは耐えです。</p>
+        <p className={styles.small}>点数による評価を基準に、不足分だけ補います。アド以上には爆アドも含み、設定人数は上限ではありません。保証が不足した場合は低い点数から保証へ変更しますが、爆アドとアド以上の最低人数は守ります。人数不足時はアド以上を優先し、保証の最低人数は小径より優先します。両方０なら従来どおりです。</p>
         <label>サイコロの使用上限<input type="number" min={1} max={99} required value={form.maxTurns}
           onChange={event => change("maxTurns",event.target.value)} /></label>
         <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>
@@ -375,7 +375,7 @@ export default function QuestAdminPage() {
       })}>保存した設定で分布を試算する</button>
       <p className={styles.small}>目標：最上位２%以下／上位約８%／中間約50%／下位約40%。</p>
       {!!selected.rules.psaLimit && !selected.rules.psaRanking && <p className={styles.small}>PSA５個達成率は、下位・中間の参加者のうち塔へ到達せず枠を確保して終える割合です。全員が14回使用する標準設定で約20%が目安です。開催全体の上限による先着締切は含みません。</p>}
-      {!!(selected.rules.upperSeats || selected.rules.lowerSeats) && <p>試算の４分類は評価点の目安です。人数枠は実際の参加者の順位で確定します。</p>}
+      {!!(selected.rules.upperSeats || selected.rules.lowerSeats) && <p>試算の４分類は評価点の目安です。最低人数の不足分は、実際の参加者の評価と順位で補います。</p>}
       {selected.simulation && <div className={styles.report}><table><thead><tr><th>分岐／抜け道</th>{Object.values(questGroups).map(label => <th key={label}>{label}</th>)}<th>庭到達</th><th>塔到達</th><th>救済使用</th>{!!selected.rules.psaLimit && !selected.rules.psaRanking && <th>PSA５個達成（下位・中間）</th>}</tr></thead><tbody>
         {selected.simulation.map(result => <tr key={`${result.policy}-${result.shortcutUse}`}><th>{{ bridge: "橋", flower: "花壇", mixed: "各50%" }[result.policy]}／{result.shortcutUse ? "使用" : "見送り"}</th>
           {(["top", "upper", "middle", "lower"] as const).map(group => <td key={group}>{(result.groups[group] / result.trials * 100).toFixed(2)}%</td>)}
