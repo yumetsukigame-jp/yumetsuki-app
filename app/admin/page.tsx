@@ -255,7 +255,7 @@ export default function AdminTopPage() {
       </Section>
 
       <Section title="何かの景品ガチャ管理" forceCollapseAll>
-        <MenuLink href="/admin/nanika-gacha">4種類の設定・参加条件・抽選結果</MenuLink>
+        <MenuLink href="/admin/nanika-gacha">各カテゴリーの設定・参加条件・抽選結果</MenuLink>
         <MenuLink href="/admin/nanika-gacha/archive">専用開催回アーカイブ</MenuLink>
       </Section>
 

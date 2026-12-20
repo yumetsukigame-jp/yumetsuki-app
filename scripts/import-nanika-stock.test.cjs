@@ -80,3 +80,25 @@ test("rechecks success receipts against the server and never acknowledges a mism
   }), /conflict/);
   assert.equal(uploads, 0);
 });
+
+test("imports universe and present with fixed physical IDs and rejects unknown categories", async t => {
+  const batch = fixture(t);
+  for (const [index, tier] of ["universe", "present"].entries()) {
+    batch.manifest.items[index].tier = tier;
+    batch.receipt.results[index].tier = tier;
+  }
+  fs.writeFileSync(path.join(batch.dir, "manifest.json"), JSON.stringify(batch.manifest));
+  fs.writeFileSync(path.join(batch.dir, "receipt.example.json"), JSON.stringify(batch.receipt));
+  const current = loadBatch(batch.dir), records = new Map();
+  await importBatch(current, {
+    list: async () => [...records.values()], get: async id => records.get(id),
+    upload: async input => {
+      records.set(input.id, { ...input, sourceHash: createHash("sha256").update(Buffer.from(input.base64, "base64")).digest("hex") });
+      return { id: input.id };
+    },
+  });
+  assert.deepEqual(loadBatch(batch.dir).receipt.results.map(result => result.status), ["imported", "imported"]);
+  batch.manifest.items[0].tier = "unknown";
+  fs.writeFileSync(path.join(batch.dir, "manifest.json"), JSON.stringify(batch.manifest));
+  assert.throws(() => loadBatch(batch.dir), /Unknown prize category/);
+});

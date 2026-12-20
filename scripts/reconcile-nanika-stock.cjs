@@ -4,6 +4,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
+const tierIds = Object.keys(require("../functions/src/nanikaGachaTiers.json"));
 
 function saveJson(file, value) {
   const temporary = `${file}.${process.pid}.tmp`;
@@ -33,8 +34,8 @@ function loadApproval(file, batch) {
       ids.add(item.id);
       assert.equal(item.action, `${action}_if_ready`);
       if (action === "move") {
-        assert.equal(item.fromTier, "planet");
-        assert.equal(item.tier, "satellite");
+        assert.ok(tierIds.includes(item.fromTier) && tierIds.includes(item.tier), "Unknown prize category");
+        assert.notEqual(item.fromTier, item.tier, "Source and destination categories must differ");
       }
     }
   }

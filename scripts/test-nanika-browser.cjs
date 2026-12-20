@@ -12,6 +12,7 @@ if (process.env.NANIKA_TEST_ENGINE && !["chromium", "webkit"].includes(process.e
 const root = path.join(__dirname, "..");
 const apiKey = fs.readFileSync(path.join(root, "firebase.ts"), "utf8").match(/apiKey: "([^"]+)"/)[1];
 const uid = "browser_test";
+const tierIds = ["psa", "satellite", "planet", "star", "universe", "present"];
 const token = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify({
   aud: "point-app-1f854", sub: uid, user_id: uid, iat: Math.floor(Date.now() / 1000),
   exp: Math.floor(Date.now() / 1000) + 3600, firebase: { sign_in_provider: "password" },
@@ -43,17 +44,17 @@ async function run() {
         };
       }, { apiKey, uid, token });
       if (process.env.REWARD_UI_TEST_ONLY === "1") {
-        await context.addInitScript(() => {
+        await context.addInitScript(tiers => {
           window.mockRewardDoc = async () => ({ exists: () => true, data: () => ({ points: 500 }) });
           window.mockRewardDocs = async () => ({
             forEach(callback) {
-              for (const tier of ["psa", "satellite", "planet", "star", "present"]) callback({
+              for (const tier of tiers) callback({
                 id: `right-${tier}`, data: () => ({ name: `${tier}の当選権利`, cost: 30, stock: 2, nanikaTier: tier }),
               });
               callback({ id: "ordinary", data: () => ({ name: "通常の発送物", cost: 40, stock: 2 }) });
             },
           });
-        });
+        }, tierIds);
       }
       if (process.env.ADMIN_REWARD_IMAGE_TEST_ONLY === "1") {
         await context.addInitScript(() => {
@@ -69,14 +70,16 @@ async function run() {
           window.mockAdminRewardWrite = async (ref, data) => { window.adminRewardWrites.push({ id: ref.id, data }); };
         });
       }
-      let slots = ["psa", "satellite", "planet", "star", "present"].map(tier => ({
+      let slots = tierIds.map(tier => ({
         tier, fee: 10, exchangePoints: 30, visible: true, version: 1, roundId: "mock-round",
         publishedAt: Date.parse("2026-11-01T11:56:00.000Z"),
         available: 2, remainingUses: 2, remainingRights: 1, xAccounts: ["@browser_test", "@browser_test"],
       }));
-      if (process.env.PRESENT_UI_TEST_ONLY === "1") Object.assign(slots[4], {
+      const preparingTier = process.env.UNIVERSE_UI_TEST_ONLY === "1" ? "universe" : "present";
+      const preparingSlot = () => slots.find(slot => slot.tier === preparingTier);
+      if (process.env.PRESENT_UI_TEST_ONLY === "1" || process.env.UNIVERSE_UI_TEST_ONLY === "1") Object.assign(preparingSlot(), {
         visible: false, available: 0, fee: null, exchangePoints: null, roundId: null,
-        publishedAt: null, version: 0, remainingUses: 0,
+        publishedAt: null, version: 0, remainingUses: 0, remainingRights: 0,
       });
       const receipts = [];
       const images = [];
@@ -266,14 +269,14 @@ async function run() {
       page.on("pageerror", error => errors.push(error.message));
       if (process.env.ADMIN_REWARD_IMAGE_TEST_ONLY === "1") {
         page.on("dialog", dialog => dialog.accept());
-        const names = ["何かのPSAガチャ", "何かのPSA10ガチャ（衛星級）", "何かのPSA10ガチャ（惑星級）", "何かのPSA10ガチャ（恒星級）", "何かのプレゼントガチャ"];
+        const names = ["何かのPSAガチャ", "何かのPSA10ガチャ（衛星級）", "何かのPSA10ガチャ（惑星級）", "何かのPSA10ガチャ（恒星級）", "何かのPSA10ガチャ（宇宙級）", "何かのプレゼントガチャ"];
         for (const width of [360, 390, 1280]) {
           await page.setViewportSize({ width, height: width < 500 ? 740 : 900 });
           for (const screen of ["add", "edit/mock-right"]) {
             await page.goto(`${base}/admin/rewards/${screen}`);
             const group = page.getByRole("group", { name: "画像を選択", exact: true });
             await group.getByRole("button", { name: "既存画像を選択", exact: true }).waitFor();
-            assert.equal(await group.getByRole("button").count(), 6);
+            assert.equal(await group.getByRole("button").count(), 7);
             for (const name of names) {
               const button = group.getByRole("button", { name: `${name}を選択`, exact: true });
               await button.focus(); await page.keyboard.press("Space");
@@ -298,21 +301,24 @@ async function run() {
         assert.equal(edit.data.image, "/nanika-gacha/thumbnails/05-nanika-present-yumetsuki.webp");
         assert.equal(edit.data.cost, 85); assert.equal(edit.data.stock, 7);
         assert.equal(edit.data.nanikaTier, "planet", "Image selection must not change the right type");
-        await page.goto(`${base}/admin/rewards/add`);
-        await page.getByRole("button", { name: `${names[4]}を選択`, exact: true }).click();
-        await page.locator('input[type="text"]').fill("追加確認用の権利");
-        await page.locator('input[type="number"]').nth(0).fill("30");
-        await page.locator('input[type="number"]').nth(1).fill("2");
-        await page.getByRole("combobox").selectOption("present");
-        await page.getByRole("button", { name: "追加する", exact: true }).click();
-        await page.waitForFunction(() => window.adminRewardWrites.length === 1);
-        await page.getByRole("heading", { name: "発送物一覧（管理者）", exact: true }).waitFor();
-        const added = await page.evaluate(() => window.adminRewardWrites[0]);
-        assert.equal(added.data.image, "/nanika-gacha/thumbnails/05-nanika-present-yumetsuki.webp");
-        assert.equal(added.data.nanikaTier, "present");
-        assert.equal(added.data.cost, 30); assert.equal(added.data.stock, 2);
+        for (const tier of ["universe", "present"]) {
+          await page.goto(`${base}/admin/rewards/add`);
+          await page.getByRole("button", { name: `${names[tierIds.indexOf(tier)]}を選択`, exact: true }).click();
+          await page.locator('input[type="text"]').fill("追加確認用の権利");
+          await page.locator('input[type="number"]').nth(0).fill("30");
+          await page.locator('input[type="number"]').nth(1).fill("2");
+          await page.getByRole("combobox").selectOption(tier);
+          await page.getByRole("button", { name: "追加する", exact: true }).click();
+          await page.waitForFunction(() => window.adminRewardWrites.length === 1);
+          await page.getByRole("heading", { name: "発送物一覧（管理者）", exact: true }).waitFor();
+          const added = await page.evaluate(() => window.adminRewardWrites[0]);
+          assert.equal(added.data.image, `/nanika-gacha/thumbnails/${tier === "universe" ? "06-universe-psa10-yumetsuki" : "05-nanika-present-yumetsuki"}.webp`);
+          assert.equal(added.data.nanikaTier, tier);
+          assert.equal(added.data.cost, 30); assert.equal(added.data.stock, 2);
+          await page.waitForLoadState("networkidle");
+        }
         assert.deepEqual(errors, []);
-        console.log(`${name}: add/edit show all five thumbnails at 360/390/1280px; keyboard selection preserves right type and mock writes save the chosen image.`);
+        console.log(`${name}: add/edit show all six thumbnails at 360/390/1280px; universe/present rights and images save independently.`);
         continue;
       }
       if (process.env.REWARD_UI_TEST_ONLY === "1") {
@@ -321,13 +327,14 @@ async function run() {
           await page.setViewportSize({ width, height: 900 });
           await page.goto(`${base}/reward`);
           await page.getByText("現在のポイント: 500", { exact: true }).waitFor();
-          assert.equal(await page.getByRole("button", { name: "当選権利を取得する", exact: true }).count(), 5);
+          await page.getByRole("button", { name: "当選権利を取得する", exact: true }).first().waitFor();
+          assert.equal(await page.getByRole("button", { name: "当選権利を取得する", exact: true }).count(), 6);
           assert.equal(await page.getByRole("button", { name: "この商品を選ぶ", exact: true }).count(), 1);
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
           // Finish prefetches before full navigation; WebKit reports canceled RSC requests as page errors.
           await page.waitForLoadState("networkidle");
         }
-        for (const [index, tier] of ["psa", "satellite", "planet", "star", "present"].entries()) {
+        for (const [index, tier] of tierIds.entries()) {
           await page.goto(`${base}/reward`);
           await page.getByText("現在のポイント: 500", { exact: true }).waitFor();
           await page.getByRole("button", { name: "当選権利を取得する", exact: true }).nth(index).click();
@@ -336,32 +343,45 @@ async function run() {
           await page.getByText(/取得時の購入・交換ポイントとは別/).waitFor();
           await page.waitForLoadState("networkidle");
         }
-        assert.equal(rewardInputs.length, 5);
+        assert.equal(rewardInputs.length, 6);
         assert.equal(draws, 0); assert.equal(claims, 0);
-        assert.equal(new Set(rewardInputs.map(input => input.requestId)).size, 5);
+        assert.equal(new Set(rewardInputs.map(input => input.requestId)).size, 6);
         assert.deepEqual(errors, []);
-        console.log(`${name}: registered rights appear beside ordinary rewards; all five redemptions reach right-complete without drawing or requesting shipment.`);
+        console.log(`${name}: all six right redemptions complete without drawing or requesting shipment.`);
         continue;
       }
-      if (process.env.PRESENT_UI_TEST_ONLY === "1") {
+      if (process.env.PRESENT_UI_TEST_ONLY === "1" || process.env.UNIVERSE_UI_TEST_ONLY === "1") {
         page.on("dialog", dialog => dialog.accept());
-        const label = "何かのプレゼントガチャ";
+        const label = preparingTier === "universe" ? "何かのPSA10ガチャ（宇宙級）" : "何かのプレゼントガチャ";
         const card = () => page.getByRole("heading", { name: label, exact: true }).locator("..");
-        const psaBefore = structuredClone(slots[0]);
-        await page.goto(`${base}/nanika-gacha`);
-        await card().getByText("準備中", { exact: true }).waitFor();
-        assert.equal(await card().getByRole("button", { name: "当選権利で引く", exact: true }).isDisabled(), true);
-        assert.equal(await card().getByRole("button", { name: "挑戦権利で引く", exact: true }).isDisabled(), true);
-        assert.equal(draws, 0); assert.equal(claims, 0);
+        const otherSlotsBefore = structuredClone(slots.filter(slot => slot.tier !== preparingTier));
+        for (const width of [360, 390]) {
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(`${base}/nanika-gacha`);
+          await card().getByText("準備中", { exact: true }).waitFor();
+          assert.equal(await card().getByRole("button", { name: "当選権利で引く", exact: true }).isDisabled(), true);
+          assert.equal(await card().getByRole("button", { name: "挑戦権利で引く", exact: true }).isDisabled(), true);
+          assert.equal(draws, 0); assert.equal(claims, 0);
+          const thumbnail = card().locator("img");
+          await thumbnail.waitFor();
+          assert.ok((await thumbnail.getAttribute("src")).includes(preparingTier === "universe" ? "06-universe-psa10-yumetsuki" : "05-nanika-present-yumetsuki"));
+          await thumbnail.scrollIntoViewIfNeeded();
+          await page.waitForFunction(stem => {
+            const image = document.querySelector(`img[src*="${stem}"]`);
+            return image?.complete && image.naturalWidth > 0;
+          }, preparingTier === "universe" ? "06-universe-psa10-yumetsuki" : "05-nanika-present-yumetsuki");
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+          await page.waitForLoadState("networkidle");
+        }
         await page.goto(`${base}/admin/nanika-gacha/images`);
-        await page.getByLabel("表示カテゴリ").selectOption("present");
+        await page.getByLabel("表示カテゴリ").selectOption(preparingTier);
         await page.getByText("このカテゴリの画像はありません。", { exact: true }).waitFor();
         await page.getByLabel("景品画像を複数選択").setInputFiles(path.join(root, "public/menu/thumbnails/nanika-gacha.png"));
-        await page.getByLabel("景品名", { exact: true }).fill("プレゼント候補");
+        await page.getByLabel("景品名", { exact: true }).fill(`${label}候補`);
         await page.getByRole("button", { name: "未完了の画像を一括アップロード" }).click();
         await page.getByText("一括アップロードが完了しました", { exact: true }).waitFor();
-        assert.equal(images[0].tier, "present");
-        assert.equal(slots[4].visible, false, "Uploading must not publish the new category");
+        assert.equal(images[0].tier, preparingTier);
+        assert.equal(preparingSlot().visible, false, "Uploading must not publish the new category");
         await page.goto(`${base}/admin/nanika-gacha`);
         await card().getByLabel("挑戦権利で引く際の消費ポイント").fill("10");
         await card().getByLabel("ポイントで受け取る場合の受取ポイント").fill("30");
@@ -374,11 +394,12 @@ async function run() {
         const holders = page.getByRole("heading", { name: "当選権利の保有者", exact: true }).locator("..");
         await Promise.all([
           page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/adminListNanikaRights") &&
-            response.request().postDataJSON()?.data.tier === "present"),
-          holders.getByRole("combobox").selectOption("present"),
+            response.request().postDataJSON()?.data.tier === preparingTier),
+          holders.getByRole("combobox").selectOption(preparingTier),
         ]);
         await page.getByText("この種類の権利保有者はいません。", { exact: true }).waitFor();
-        assert.equal(rightsInputs.at(-1).tier, "present");
+        assert.equal(rightsInputs.at(-1).tier, preparingTier);
+        preparingSlot().remainingRights = 1;
         const confirmation = page.getByRole("region", { name: "抽選前の確認" });
         for (const [useRight, choice] of [[true, "points"], [false, "shipping"]]) {
           await page.goto(`${base}/nanika-gacha`);
@@ -388,7 +409,7 @@ async function run() {
           await confirmation.getByRole("checkbox").check();
           await confirmation.getByRole("button", { name: "この内容で引く", exact: true }).click();
           await page.getByRole("button", { name: "ポイントで受け取る", exact: true }).waitFor({ timeout: 15000 });
-          assert.equal(drawInputs.at(-1).tier, "present");
+          assert.equal(drawInputs.at(-1).tier, preparingTier);
           assert.equal(drawInputs.at(-1).useRight, useRight);
           await page.getByRole("link", { name: "あとで選ぶ", exact: true }).click();
           await page.getByRole("heading", { name: `${label}：画面確認用の景品`, exact: true }).first().waitFor();
@@ -400,20 +421,20 @@ async function run() {
             await final.getByRole("checkbox").check();
             await final.getByRole("button", { name: "ポイント受取を確定", exact: true }).click();
             await receiptCard.getByText("30ポイント受取済み", { exact: true }).waitFor();
-            assert.equal(slots[4].available, 1);
+            assert.equal(preparingSlot().available, 1);
           } else {
             await receiptCard.getByRole("button", { name: "発送を依頼", exact: true }).click();
             await receiptCard.getByText("発送依頼済み", { exact: true }).waitFor();
           }
-          assert.deepEqual(slots[0], psaBefore, "Present drawing and settlement must not modify PSA");
+          assert.deepEqual(slots.filter(slot => slot.tier !== preparingTier), otherSlotsBefore, "Drawing and settlement must not modify other tiers");
         }
-        assert.equal(slots[4].remainingRights, 0);
-        assert.equal(slots[4].remainingUses, 0);
-        assert.equal(slots[4].available, 0);
+        assert.equal(preparingSlot().remainingRights, 0);
+        assert.equal(preparingSlot().remainingUses, 0);
+        assert.equal(preparingSlot().available, 0);
         assert.equal(draws, 2); assert.equal(claims, 2);
         assert.equal(pointsBalance, 120);
         assert.deepEqual(errors, []);
-        console.log(`${name}: present preparing, admin inventory/settings/rights selection, independent right/challenge draws and points/shipping receipts passed.`);
+        console.log(`${name}: ${preparingTier} preparing, mobile artwork, admin selection and independent draws/claims passed.`);
         continue;
       }
       if (process.env.NANIKA_UI_TEST_ONLY === "1") {

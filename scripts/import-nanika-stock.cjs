@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const http = require("node:http");
 const { spawnSync } = require("node:child_process");
 const assert = require("node:assert/strict");
+const tierIds = Object.keys(require("../functions/src/nanikaGachaTiers.json"));
 
 const project = "point-app-1f854";
 const hash = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
@@ -39,7 +40,7 @@ function loadBatch(dir) {
     assert.equal(item.id, `psa-cert-${item.cert}`);
     assert.ok(!ids.has(item.id), "Duplicate physical card");
     ids.add(item.id);
-    assert.ok(["psa", "satellite", "planet", "star"].includes(item.tier));
+    assert.ok(tierIds.includes(item.tier), "Unknown prize category");
     assert.ok(typeof item.name === "string" && item.name === item.name.trim() && item.name.length <= 200 && !/[<>]/.test(item.name));
     const image = fs.realpathSync(path.resolve(dir, item.file));
     assert.ok(image.startsWith(`${dir}${path.sep}`), "Image outside batch");

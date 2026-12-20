@@ -795,7 +795,7 @@ test("own receipt lookup is private and settles an overdue prize on read", async
 test("present is an independent slot using the existing prize inventory and tier-specific rights", async () => {
   await fixture(1);
   const initial = await call("listNanikaGacha", {}, "alice");
-  assert.deepEqual(initial.items.map(item => item.tier), ["psa", "satellite", "planet", "star", "present"]);
+  assert.deepEqual(initial.items.map(item => item.tier), ["psa", "satellite", "planet", "star", "universe", "present"]);
   assert.deepEqual(initial.items.find(item => item.tier === "present"), {
     tier: "present", fee: null, exchangePoints: null, visible: false, version: 0, roundId: null,
     publishedAt: null, available: 0, remainingUses: 0, remainingRights: 0,
@@ -889,4 +889,143 @@ test("ordinary present prizes grant present rights without changing PSA rights o
   assert.equal(data.get("nanikaGachaRights/alice").present, 1);
   assert.equal(data.get("nanikaGachaRights/alice").psa, 1);
   assert.equal([...data.keys()].some(key => key.startsWith("shippingPending/") || key.startsWith("selectedRewards/")), false);
+});
+
+async function universeFixture() {
+  await fixture(0);
+  const input = await sharp({ create: { width: 320, height: 480, channels: 3, background: "#6350a1" } }).png().toBuffer();
+  for (const [tier, id] of [["star", "star-card"], ["universe", "universe-a"], ["universe", "universe-b"]]) {
+    await call("adminUploadNanikaImage", { tier, id, name: id, base64: input.toString("base64") });
+  }
+  await call("adminSaveNanikaGacha", { tier: "star", version: 0, fee: 23, exchangePoints: 67, visible: true, xAccounts: ["@alice"] });
+  await call("adminSaveNanikaGacha", { tier: "universe", version: 0, fee: 17, exchangePoints: 45, visible: true, xAccounts: ["@alice", "@bob"] });
+  return { input, starRound: data.get("nanikaGachaSlots/star").roundId, universeRound: data.get("nanikaGachaSlots/universe").roundId };
+}
+
+test("universe starts unconfigured and unpublished without creating documents or reusing present", async () => {
+  await fixture(0);
+  const before = copy([...data]);
+  const result = await call("listNanikaGacha", {}, "alice");
+  assert.deepEqual(result.items.map(item => item.tier), ["psa", "satellite", "planet", "star", "universe", "present"]);
+  assert.deepEqual(result.items.find(item => item.tier === "universe"), {
+    tier: "universe", fee: null, exchangePoints: null, visible: false, publishedAt: null, version: 0,
+    roundId: null, available: 0, remainingUses: 0, remainingRights: 0,
+  });
+  assert.deepEqual([...data], before, "Listing must not create universe stock, rights or settings");
+  await assert.rejects(draw("missing-round", "unprepared", "alice", { tier: "universe", fee: 0, exchangePoints: 0 }));
+  await assert.rejects(call("listNanikaGachaPrizes", { tier: "universe" }), error => error.code === "not-found");
+  assert.equal(data.has("nanikaGachaSlots/universe"), false);
+});
+
+test("universe rights, challenges, shipping and archives remain independent of star and present", async () => {
+  const { starRound, universeRound } = await universeFixture();
+  const pastStar = (await draw(starRound, "past-star", "alice", { tier: "star", fee: 23, exchangePoints: 67 })).receipt;
+  await call("claimNanikaGacha", { id: pastStar.id, choice: "points", confirmed: true }, "alice");
+  const starBefore = copy(data.get("nanikaGachaSlots/star"));
+  data.set("nanikaGachaRights/alice", { uid: "alice", star: 1 });
+  await assert.rejects(draw(universeRound, "star-right-in-universe", "alice",
+    { tier: "universe", fee: 0, exchangePoints: 45, useRight: true }), error => error.code === "permission-denied");
+  data.set("nanikaGachaRights/alice", { uid: "alice", universe: 1 });
+  await assert.rejects(draw(starRound, "universe-right-in-star", "alice",
+    { tier: "star", fee: 0, exchangePoints: 67, useRight: true }), error => error.code === "permission-denied");
+  data.set("nanikaGachaRights/alice", { uid: "alice", star: 1 });
+  data.set("rewards/universe-right", { name: "宇宙級の権利", nanikaTier: "universe", cost: 30, stock: 1 });
+  const grant = { rewardId: "universe-right", requestId: "universe-grant", participantUid: "alice", cost: 30, nanikaTier: "universe", confirmed: true };
+  await callFulfillment("redeemReward", grant); await callFulfillment("redeemReward", grant);
+  assert.equal(data.get("nanikaGachaRights/alice").universe, 1);
+  assert.equal(data.get("nanikaGachaRights/alice").star, 1);
+  assert.deepEqual((await call("listNanikaGachaPrizes", { tier: "universe" })).items.map(item => item.tier), ["universe", "universe"]);
+  const first = (await draw(universeRound, "universe-right", "alice",
+    { tier: "universe", fee: 0, exchangePoints: 45, useRight: true })).receipt;
+  assert.equal(first.tier, "universe"); assert.equal(first.usedRight, true);
+  assert.equal(data.get("users/alice").points, 114);
+  assert.equal(data.get("nanikaGachaRights/alice").universe, 0);
+  assert.equal(data.get("nanikaGachaRights/alice").star, 1);
+  await call("claimNanikaGacha", { id: first.id, choice: "points", confirmed: true }, "alice");
+  await call("claimNanikaGacha", { id: first.id, choice: "points", confirmed: true }, "alice");
+  assert.equal(data.get("users/alice").points, 159);
+  assert.equal(data.get("nanikaGachaInventory/universe").available, 2);
+  const second = (await draw(universeRound, "universe-challenge", "alice",
+    { tier: "universe", fee: 17, exchangePoints: 45 })).receipt;
+  assert.equal(second.usedRight, false); assert.equal(data.get("users/alice").points, 142);
+  await call("claimNanikaGacha", { id: second.id, choice: "shipping", confirmed: true }, "alice");
+  assert.equal(data.get(`shippingPending/${second.id}`).nanikaImageId, second.imageId);
+  assert.equal(data.get(`shippingPending/${second.id}`).image, `/api/nanika-gacha/images/${second.imageId}`);
+  assert.equal(data.get(`nanikaGachaImages/${second.imageId}`).tier, "universe");
+  assert.equal(data.get("nanikaGachaInventory/universe").available, 1);
+  assert.equal(data.get("nanikaGachaInventory/star").available, 1);
+  assert.deepEqual(data.get("nanikaGachaSlots/star"), starBefore);
+  const history = (await call("getNanikaGachaHistory", {}, "alice")).items;
+  assert.equal(history.filter(item => item.tier === "universe").length, 2);
+  assert.equal(history.find(item => item.id === pastStar.id).tier, "star");
+  await call("adminEndNanikaGacha", { tier: "universe", roundId: universeRound, version: data.get("nanikaGachaSlots/universe").version, confirmed: true });
+  await api.finishNanikaGachaArchives.run();
+  assert.ok((await call("adminListNanikaArchives", {})).items.some(item => item.id === universeRound && item.tier === "universe"));
+  assert.equal((await call("adminListNanikaEntries", { roundId: universeRound })).items.every(item => item.tier === "universe"), true);
+  assert.deepEqual(data.get("nanikaGachaSlots/star"), starBefore);
+  assert.equal(data.has("nanikaGachaSlots/present"), false);
+});
+
+test("ordinary gacha universe prizes grant only universe rights and expired receipts use existing point settlement", async () => {
+  const { universeRound } = await universeFixture();
+  const { code } = await legacyGacha.createGachaCode.run({
+    title: "宇宙級の権利", mode: "count", resetType: "none", publicFlags: [], point: { cost: 0, maxPerUser: 2 },
+    frames: [{ label: "WIN", rewardMin: 20, rewardMax: 20, maxCount: 2, nanikaTier: "universe" }],
+  }, ctx("admin"));
+  assert.equal(data.get(`gachaCodes/${code}`).frames[0].nanikaTier, "universe");
+  data.set("nanikaGachaRights/alice", { uid: "alice", psa: 1, star: 2 });
+  const result = await legacyGacha.useGachaCode.run({ code }, ctx("alice"));
+  const claim = { resultId: result.resultId, choice: "shipping", participantUid: "alice", confirmed: true };
+  await callFulfillment("claimGachaShipping", claim); await callFulfillment("claimGachaShipping", claim);
+  assert.equal(data.get("nanikaGachaRights/alice").universe, 1);
+  assert.equal(data.get("nanikaGachaRights/alice").star, 2);
+  assert.equal(data.get("nanikaGachaRights/alice").psa, 1);
+  assert.equal([...data.keys()].some(key => key.startsWith("shippingPending/")), false);
+  const receipt = (await draw(universeRound, "expires-universe", "alice",
+    { tier: "universe", fee: 0, exchangePoints: 45, useRight: true })).receipt;
+  const before = data.get("users/alice").points;
+  now = receipt.deadline;
+  assert.equal((await call("getNanikaGachaReceipt", { id: receipt.id }, "alice")).receipt.automatic, true);
+  assert.equal(data.get("users/alice").points, before + 45);
+  assert.equal(data.get("nanikaGachaInventory/universe").available, 2);
+  assert.equal(data.get("nanikaGachaRights/alice").star, 2);
+});
+
+test("star/universe movement is replay-safe, preserves fixed identity and rejects consumed images", async () => {
+  await fixture(0);
+  const input = await sharp({ create: { width: 100, height: 150, channels: 3, background: "#3a0e70" } }).png().toBuffer();
+  const upload = { tier: "star", id: "psa-cert-900000001", name: "宇宙級移動候補", base64: input.toString("base64") };
+  await call("adminUploadNanikaImage", upload);
+  const move = { id: upload.id, fromTier: "star", tier: "universe", confirmed: true };
+  await Promise.all([call("adminMoveNanikaImage", move), call("adminMoveNanikaImage", move)]);
+  assert.equal(data.get("nanikaGachaInventory/star").available, 0);
+  assert.equal(data.get("nanikaGachaInventory/universe").available, 1);
+  assert.equal([...data.values()].filter(record => record.operation === "move-image").length, 1);
+  await assert.rejects(call("adminUploadNanikaImage", upload), error => error.code === "already-exists");
+  for (const state of ["reserved", "shipping", "removed"]) {
+    data.get(`nanikaGachaImages/${upload.id}`).state = state;
+    await assert.rejects(call("adminMoveNanikaImage", { ...move, fromTier: "universe", tier: "star" }));
+  }
+  data.get(`nanikaGachaImages/${upload.id}`).state = "ready";
+  await call("adminMoveNanikaImage", { ...move, fromTier: "universe", tier: "star" });
+  await call("adminMoveNanikaImage", move);
+  await call("adminRemoveNanikaImage", { id: upload.id });
+  await call("adminUploadNanikaImage", { ...upload, tier: "universe" });
+  assert.equal(data.get(`nanikaGachaImages/${upload.id}`).state, "removed");
+  assert.equal(data.get("nanikaGachaInventory/universe").available, 0);
+  assert.equal(data.has(`nanikaGachaImageData/${upload.id}`), true);
+  const ids = Array.from({ length: 51 }, (_, index) => `universe-page-${String(index).padStart(2, "0")}`);
+  for (const [index, id] of ids.entries()) data.set(`nanikaGachaImages/${id}`, {
+    tier: "universe", name: id, state: "ready", poolIndex: index, createdAt: Timestamp.now(),
+  });
+  data.set("nanikaGachaInventory/universe", { available: 51 });
+  data.set("nanikaGachaInventory/universe/pages/0", { ids });
+  const first = await call("adminListNanikaImages", { tier: "universe", past: false });
+  const second = await call("adminListNanikaImages", { tier: "universe", past: false, cursor: first.nextCursor });
+  assert.equal(first.items.length, 50); assert.equal(second.items.length, 1);
+  assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, 51);
+  await call("adminRemoveNanikaImage", { id: ids[0] });
+  assert.equal(data.get("nanikaGachaInventory/universe").available, 50);
+  assert.equal(data.get("nanikaGachaInventory/universe/pages/0").ids.length, 50);
+  assert.equal(data.has("nanikaGachaSlots/universe"), false, "Image operations must not initialize or publish a slot");
 });

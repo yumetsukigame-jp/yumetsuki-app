@@ -5,7 +5,8 @@
     "menu-generation-prompts.txt",
     "neraiuchi-generation-prompts.txt",
     "branding/footer-generation-prompt.txt",
-    "nanika-gacha/制作メモ.md"
+    "nanika-gacha/制作メモ.md",
+    "nanika-gacha/06-universe-generation-prompt.txt"
   ],
   "assets": [
     {
@@ -60,6 +61,37 @@
       "sha256": "cb9ee5a38e92e023c9b4ccf25d1449b9b16ab9d3267a8bed041754983f9cae2c",
       "status": "deployed",
       "source": "image_gen, optimized WebP"
+    },
+    {
+      "id": "nanika-gacha/06-universe-psa10-yumetsuki",
+      "file": "../public/nanika-gacha/thumbnails/06-universe-psa10-yumetsuki.webp",
+      "sourceArtwork": "nanika-gacha/thumbnails/06-universe-psa10-yumetsuki.png",
+      "width": 960,
+      "height": 640,
+      "bytes": 246266,
+      "sha256": "6e4e19a441bc7c3aeea8b8dec08a2eb679eb535a6b16aa8ce44806b1fbd37c01",
+      "status": "implemented_not_deployed",
+      "source": "image_gen, supplied universe-tier artwork"
+    },
+    {
+      "id": "nanika-gacha/06-universe-psa10-yumetsuki-source-png",
+      "file": "nanika-gacha/thumbnails/06-universe-psa10-yumetsuki.png",
+      "width": 1536,
+      "height": 1024,
+      "bytes": 3497860,
+      "sha256": "e80df511c61ef0eb3911aae20804d331427f55d8d585a75a8767d4c671bb661e",
+      "status": "implemented_not_deployed",
+      "source": "image_gen, supplied universe-tier artwork"
+    },
+    {
+      "id": "nanika-gacha/06-universe-psa10-yumetsuki-source-jpg",
+      "file": "nanika-gacha/thumbnails/06-universe-psa10-yumetsuki.jpg",
+      "width": 1536,
+      "height": 1024,
+      "bytes": 1104247,
+      "sha256": "d9841119b2ae2e3abbc24bace55ba0c246c272bcef69ec31c0e67603d8e259ba",
+      "status": "implemented_not_deployed",
+      "source": "image_gen, supplied universe-tier artwork"
     },
     {
       "id": "thumbnails/archive",

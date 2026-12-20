@@ -101,3 +101,25 @@ test("blocks changed names, conflicting approvals, and stale or ambiguous legacy
   assert.throws(() => verifiedLegacyRecords([{ ...record, sourceHash: "b".repeat(64) }], [evidence]), /changed/);
   assert.throws(() => verifiedLegacyRecords([record], [evidence, evidence]), /Duplicate/);
 });
+
+test("approves star/universe category moves without allowing unknown or identical destinations", async t => {
+  const update = fixture(t);
+  update.approval.removals = [];
+  update.approval.moves = [{ id: "psa-cert-500", cert: "500", name: "Card", action: "move_if_ready", fromTier: "star", tier: "universe" }];
+  fs.writeFileSync(update.file, JSON.stringify(update.approval));
+  const approved = loadApproval(update.file, update.batch);
+  let record = { state: "ready", tier: "star", name: "Card" }, calls = 0;
+  await reconcileApproved(approved, {
+    get: async () => record,
+    call: async (action, data) => {
+      assert.equal(action, "adminMoveNanikaImage"); assert.equal(data.tier, "universe"); calls++;
+      record = { ...record, tier: data.tier }; return { id: data.id };
+    },
+  });
+  assert.equal(calls, 1); assert.equal(approved.receipt.results[0].result, "moved");
+  for (const tier of ["unknown", "star"]) {
+    update.approval.moves[0].tier = tier;
+    fs.writeFileSync(update.file, JSON.stringify(update.approval));
+    assert.throws(() => loadApproval(update.file, update.batch));
+  }
+});

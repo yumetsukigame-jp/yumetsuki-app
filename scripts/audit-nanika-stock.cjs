@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Standalone local administration tool. */
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
+const tierIds = Object.keys(require("../functions/src/nanikaGachaTiers.json"));
 
 function saveAudit(file, receipt) {
   const temporary = `${file}.${process.pid}.tmp`;
@@ -50,11 +51,12 @@ function buildAudit(snapshot, ledger, evidence, transfers) {
     const identity = identify(record, cards, evidence), card = identity.card;
     const candidate = ["ready", "reserved"].includes(record.state);
     const discrepancies = [];
+    if (!tierIds.includes(record.tier)) discrepancies.push("unknown_category");
     if (identity.resolved) {
       if (record.name !== card.name) discrepancies.push("name_mismatch");
       if (card.status !== card.ledgerStatus || card.name !== card.ledgerName) discrepancies.push("ledger_sheet_conflict");
       if (candidate && card.status !== "\u4fdd\u6709\u4e2d") discrepancies.push("not_owned_candidate");
-      if (candidate && !card.tier) discrepancies.push("category_blank_or_unknown");
+      if (candidate && !tierIds.includes(card.tier)) discrepancies.push("category_blank_or_unknown");
       if (candidate && card.tier && record.tier !== card.tier) discrepancies.push("category_mismatch");
     }
     return { ...record, candidate, cert: identity.cert, resolved: identity.resolved,
@@ -76,13 +78,13 @@ function buildAudit(snapshot, ledger, evidence, transfers) {
   });
   const candidates = records.filter(record => record.candidate);
   const actions = [];
-  for (const record of records.filter(record => record.resolved)) {
+  for (const record of records.filter(record => record.resolved && tierIds.includes(record.tier))) {
     if (record.ledger.status === "\u8b72\u6e21\u6e08\u307f" && record.ledger.ledgerStatus === "\u8b72\u6e21\u6e08\u307f") {
       actions.push({ id: record.id, cert: record.cert, action: "remove_transferred", expected: record });
     } else if (record.candidate && record.ledger.status === "\u4fdd\u6709\u4e2d" &&
       record.ledger.ledgerStatus === "\u4fdd\u6709\u4e2d" &&
       record.ledger.name === record.ledger.ledgerName && record.name === record.ledger.name &&
-      ["psa", "satellite", "planet", "star"].includes(record.ledger.tier) &&
+      tierIds.includes(record.ledger.tier) &&
       record.tier !== record.ledger.tier &&
       candidates.filter(candidate => candidate.resolved && candidate.cert === record.cert).length === 1) {
       actions.push({ id: record.id, cert: record.cert, action: "move_approved_category", fromTier: record.tier, tier: record.ledger.tier, expected: record });
@@ -99,7 +101,7 @@ function buildAudit(snapshot, ledger, evidence, transfers) {
 
 async function listAllAdminImages(call) {
   const records = [], pages = [];
-  for (const tier of ["psa", "satellite", "planet", "star"]) {
+  for (const tier of tierIds) {
     for (const past of [false, true]) {
       let cursor;
       const seen = new Set();

@@ -161,13 +161,17 @@ async function run() {
           await first.getByLabel("上限数", { exact: true }).fill("7");
           await first.getByLabel("最小報酬（pt）", { exact: true }).fill("20");
           await first.getByLabel("最大報酬（pt）", { exact: true }).fill("30");
-          await first.getByRole("combobox", { name: "景品の受取内容", exact: true }).selectOption("star");
+          const delivery = first.getByRole("combobox", { name: "景品の受取内容", exact: true });
+          for (const tier of ["psa", "satellite", "planet", "star", "universe", "present"]) {
+            assert.equal(await delivery.locator(`option[value="${tier}"]`).count(), 1);
+          }
+          await delivery.selectOption("universe");
           await checkLayout(page);
           await page.getByRole("button", { name: "ガチャを作成する", exact: true }).click();
           await page.getByText("作成されたコード：").waitFor();
           assert.equal(requests.length, 1);
           assert.equal(requests[0].frames[0].label, longName);
-          assert.equal(requests[0].frames[0].nanikaTier, "star");
+          assert.equal(requests[0].frames[0].nanikaTier, "universe");
           assert.equal(requests[0].frames[0].animationLevel, "top");
           assert.equal(requests[0].frames[1].maxCount, 3);
           assert.equal(requests[0].thumbnail, imageUrl);
@@ -180,6 +184,7 @@ async function run() {
           await page.waitForFunction(() => ![...document.querySelectorAll("button")].some(button => button.textContent === "作成中…"));
           assert.equal(requests.length, 2);
           assert.equal(requests[1].mode, "probability");
+          assert.equal(requests[1].frames[0].nanikaTier, "universe");
           assert.equal(requests[1].frames[0].probability, 0.375);
           assert.equal(requests[1].frames[1].probability, 0.625);
           await page.getByRole("button", { name: "＋ 枠を追加" }).click();

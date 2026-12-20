@@ -1,0 +1,32 @@
+{
+  "psa": {
+    "label": "何かのPSAガチャ",
+    "thumbnail": "01-nanika-psa-yumetsuki-v2",
+    "ledgerLabels": ["なにか", "何か"]
+  },
+  "satellite": {
+    "label": "何かのPSA10ガチャ（衛星級）",
+    "thumbnail": "02-satellite-psa10-yumetsuki-v2",
+    "ledgerLabels": ["衛星級"]
+  },
+  "planet": {
+    "label": "何かのPSA10ガチャ（惑星級）",
+    "thumbnail": "03-planet-psa10-yumetsuki-v2",
+    "ledgerLabels": ["惑星級"]
+  },
+  "star": {
+    "label": "何かのPSA10ガチャ（恒星級）",
+    "thumbnail": "04-star-psa10-yumetsuki-v2",
+    "ledgerLabels": ["恒星級"]
+  },
+  "universe": {
+    "label": "何かのPSA10ガチャ（宇宙級）",
+    "thumbnail": "06-universe-psa10-yumetsuki",
+    "ledgerLabels": ["宇宙級"]
+  },
+  "present": {
+    "label": "何かのプレゼントガチャ",
+    "thumbnail": "05-nanika-present-yumetsuki",
+    "ledgerLabels": ["プレゼント"]
+  }
+}

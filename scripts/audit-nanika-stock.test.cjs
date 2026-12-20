@@ -72,8 +72,9 @@ test("fetches every category and active/past page including legacy IDs, rejectin
       id: `${data.tier}-${data.past}-${data.cursor || "first"}-${index}`, tier: data.tier, state: data.past ? "removed" : "ready", name: "Card",
     })), nextCursor: count === 50 ? "second" : null };
   });
-  assert.equal(calls.length, 9);
-  assert.equal(result.records.length, 58);
+  assert.equal(calls.length, 13);
+  assert.equal(result.records.length, 62);
+  assert.deepEqual([...new Set(calls.map(call => call.tier))], ["psa", "satellite", "planet", "star", "universe", "present"]);
   assert.ok(result.pages.some(page => page.cursor === "second"));
   await assert.rejects(listAllAdminImages(async () => ({ items: [], nextCursor: "cycle" })), /Repeated/);
 });
@@ -117,4 +118,31 @@ test("does not move consumed, duplicate, conflicting or unnamed candidates", t =
   assert.ok(!buildAudit({ records: [...f.snapshot.records, duplicate] }, f.ledger, [...f.evidence, proof], f.transfers).actions.some(a => a.cert === "155370475"));
   const ledger = { ...f.ledger, cards: f.ledger.cards.map(c => c.cert === "155370475" ? { ...c, ledgerStatus: transferred } : c) };
   assert.ok(!buildAudit(f.snapshot, ledger, f.evidence, f.transfers).actions.some(a => a.cert === "155370475"));
+});
+
+test("audits universe and present category targets for fixed and legacy IDs, never moving unknown tiers", t => {
+  const f = fixture(t), certificate = "155370475";
+  const ledger = { ...f.ledger, cards: f.ledger.cards.map(card => card.cert === certificate ? { ...card, tier: "universe" } : card) };
+  let receipt = buildAudit(f.snapshot, ledger, f.evidence, f.transfers);
+  assert.deepEqual(receipt.actions.find(action => action.cert === certificate), {
+    id: `psa-cert-${certificate}`, cert: certificate, action: "move_approved_category",
+    fromTier: "planet", tier: "universe", expected: receipt.records.find(record => record.cert === certificate),
+  });
+  const original = f.snapshot.records.find(record => record.id === `psa-cert-${certificate}`);
+  const manual = { ...original, id: "manual-universe", tier: "universe" };
+  const evidence = { ...f.evidence.find(item => item.id === original.id), id: manual.id };
+  const records = f.snapshot.records.map(record => record.id === original.id ? manual : record);
+  const present = { ...ledger, cards: ledger.cards.map(card => card.cert === certificate ? { ...card, tier: "present" } : card) };
+  receipt = buildAudit({ records }, present, [...f.evidence, evidence], f.transfers);
+  assert.equal(receipt.actions.find(action => action.cert === certificate).id, manual.id);
+  assert.equal(receipt.actions.find(action => action.cert === certificate).tier, "present");
+  receipt = buildAudit({ records: records.map(record => record.id === manual.id ? { ...record, tier: "star" } : record) },
+    ledger, [...f.evidence, evidence], f.transfers);
+  assert.equal(receipt.actions.find(action => action.cert === certificate).fromTier, "star");
+  assert.equal(receipt.actions.find(action => action.cert === certificate).tier, "universe");
+  assert.equal(receipt.actions.find(action => action.cert === certificate).id, manual.id);
+  const unknown = records.map(record => record.id === manual.id ? { ...record, tier: "unknown" } : record);
+  receipt = buildAudit({ records: unknown }, ledger, [...f.evidence, evidence], f.transfers);
+  assert.ok(receipt.records.find(record => record.id === manual.id).discrepancies.includes("unknown_category"));
+  assert.ok(!receipt.actions.some(action => action.cert === certificate));
 });

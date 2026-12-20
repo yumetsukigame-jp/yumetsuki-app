@@ -7,6 +7,7 @@ export default function NanikaGuide() {
   return <NanikaFrame title="何かの景品ガチャ：遊び方">
     <section className={styles.hero}><h2>候補は見える。中身は抽選でお楽しみ。</h2>
       <p>景品候補を見て、持っている権利でガチャを引けます。プレゼントガチャでは、未鑑定のポケモンカードやぬいぐるみ、玩具などが登場します。</p>
+      <p>PSAガチャは衛星級・惑星級・恒星級と続き、その上位が宇宙級です。プレゼントガチャは別枠で、それぞれの景品・権利・開催は独立しています。</p>
       <Link href="/nanika-gacha/prizes" className={styles.prizeListLink}>景品候補を見る（ログイン不要）</Link>
     </section>
     <section className={styles.card}><h2>景品を見て、権利を選んで、引く</h2>
