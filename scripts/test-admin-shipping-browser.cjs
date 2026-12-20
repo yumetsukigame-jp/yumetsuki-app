@@ -160,7 +160,17 @@ async function run() {
             .locator("..").getByRole("alert").allTextContents(), []);
           await page.getByRole("button", { name: "次の50件を見る" }).click();
           await page.getByText("何かの景品ガチャ", { exact: false }).waitFor();
-          await page.getByRole("button", { name: "ポイント編集", exact: true }).click();
+          const pointEditorButton = page.getByRole("button", { name: "ポイント編集", exact: true });
+          const buttonAppearance = await pointEditorButton.evaluate(element => {
+            const style = getComputedStyle(element);
+            return { borderStyle: style.borderTopStyle, borderWidth: parseFloat(style.borderTopWidth),
+              background: style.backgroundColor, height: element.getBoundingClientRect().height };
+          });
+          assert.notEqual(buttonAppearance.borderStyle, "none", "Point editing must have a visible button frame");
+          assert.ok(buttonAppearance.borderWidth > 0);
+          assert.notEqual(buttonAppearance.background, "rgba(0, 0, 0, 0)");
+          assert.ok(buttonAppearance.height >= 44, "Point editing must have a tappable button area");
+          await pointEditorButton.click();
           const dialog = page.getByRole("dialog", { name: "ポイント編集" });
           await dialog.getByRole("spinbutton").fill("240");
           await dialog.getByRole("button", { name: "ポイントを保存", exact: true }).click();

@@ -37,7 +37,16 @@ export default function PointEditor({ uid, currentPoints, onSaved }: {
     finally { guard.current = false; setBusy(false); }
   }
   return <>
-    <button type="button" onClick={() => {
+    <button type="button" style={{
+      minHeight: 44,
+      padding: "8px 12px",
+      border: "1px solid #2563eb",
+      borderRadius: 6,
+      background: "#eff6ff",
+      color: "#1d4ed8",
+      fontWeight: "bold",
+      cursor: "pointer",
+    }} onClick={() => {
       setValue(String(currentPoints)); setRecord(true); setReason(""); setRequest(null); setError(""); setOpen(true);
     }}>ポイント編集</button>
     <dialog ref={dialog} aria-label="ポイント編集" onCancel={event => {
