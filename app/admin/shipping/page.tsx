@@ -1,18 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { db } from "../../../firebase";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { httpsCallable } from "firebase/functions";
+import { db, functions } from "../../../firebase";
 import {
   collection,
   getDocs,
   doc,
   updateDoc,
   getDoc,
-  deleteDoc,
-  Timestamp,
   query,
   orderBy,
-  setDoc,
 } from "firebase/firestore";
 import LoadingState from "@/app/components/LoadingState";
 import { withRetry } from "@/app/lib/retry";
@@ -41,7 +40,9 @@ type PendingItem = {
   timestamp?: { toDate: () => Date } | Date | number | string | null;
   shipped?: boolean;
   shippedAt?: { toDate: () => Date } | Date | number | string | null;
-  status?: "pending" | "done";
+  status?: "pending" | "done" | "cancelled";
+  refundPoints?: number;
+  fulfillmentSource?: string;
   userName?: string;
   userEmail?: string;
   userX?: string;
@@ -51,12 +52,16 @@ type PendingItem = {
 
 export default function ShippingAdminPage() {
   const [list, setList] = useState<PendingItem[]>([]);
-  const [statusFilter, setStatusFilter] = useState<"pending" | "done" | "all">(
+  const [statusFilter, setStatusFilter] = useState<"pending" | "done" | "cancelled" | "all">(
     "pending"
   );
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [operationMessage, setOperationMessage] = useState("");
+  const [operationError, setOperationError] = useState("");
+  const operationGuard = useRef(false);
 
   const [openMap, setOpenMap] = useState<{ [id: string]: boolean }>({});
   const [page, setPage] = useState(1);
@@ -119,6 +124,7 @@ export default function ShippingAdminPage() {
         name: rewardData.name ?? rewardData.rewardName ?? "名称不明",
         requestedAt: rewardData.requestedAt ?? rewardData.timestamp ?? null,
         source,
+        fulfillmentSource: typeof rewardData.source === "string" ? rewardData.source : undefined,
         userName: userData?.name ?? "不明",
         userEmail: userData?.email ?? "不明",
         userX: userData?.xAccount ?? "不明",
@@ -217,97 +223,40 @@ export default function ShippingAdminPage() {
   /* --------------------------------------------------
      発送済みフラグ切り替え ＋ 履歴保存
   -------------------------------------------------- */
-  const toggleShipped = async (rewardId: string, shipped: boolean, item: PendingItem) => {
+  const toggleShipped = async (shipped: boolean, item: PendingItem) => {
+    if (operationGuard.current) return;
+    operationGuard.current = true; setBusy(true); setOperationError(""); setOperationMessage("");
+    try {
+      await httpsCallable(functions, "adminSetShippingStatus")({
+        id: item.id, source: item.source, requestId: item.requestId ?? item.id, uid: item.uid, shipped: !shipped,
+      });
+      await fetchData();
+    } catch (error) { setOperationError(error instanceof Error ? error.message : "発送状態を変更できませんでした。"); }
+    finally { operationGuard.current = false; setBusy(false); }
+  };
+
+  const cancelShipping = async (item: PendingItem) => {
+    if (operationGuard.current) return;
     const requestId = item.requestId ?? item.id;
-    const pendingRef = doc(db, "shippingPending", requestId);
-    const doneRef = doc(db, "shippingDone", requestId);
-    const legacyRef = doc(db, "selectedRewards", item.id);
-
-    if (!shipped) {
-      const shippedAt = Timestamp.now();
-
-      await setDoc(doneRef, {
-        ...item,
-        id: requestId,
-        requestId,
-        uid: item.uid,
-        rewardId: item.rewardId ?? rewardId,
-        status: "done",
-        shipped: true,
-        shippedAt,
-      });
-
-      await deleteDoc(doc(db, "shippingPending", item.id));
-      await updateDoc(legacyRef, {
-        requestId,
-        status: "done",
-        shipped: true,
-        shippedAt,
-      }).catch(() => {
-        setDoc(legacyRef, {
-          ...item,
-          requestId,
-          uid: item.uid,
-          rewardId: item.rewardId ?? rewardId,
-          status: "done",
-          shipped: true,
-          shippedAt,
-        });
-      });
-
-      const historyRef = item.requestId
-        ? doc(db, "shippingHistory", requestId)
-        : doc(collection(db, "shippingHistory"));
-
-      await setDoc(historyRef, {
-        requestId,
-        rewardId: item.rewardId ?? rewardId,
-        uid: item.uid,
-        rewardName: item.name,
-        name: item.name,
-        cost: item.cost,
-        image: item.image,
-        requestedAt: item.requestedAt ?? null,
-        timestamp: item.timestamp ?? null,
-        status: "done",
-        shipped: true,
-        shippedAt,
-        userName: item.userName,
-        userEmail: item.userEmail,
-        userX: item.userX,
-        userNickname: item.userNickname,
-      });
-    } else {
-      await setDoc(pendingRef, {
-        ...item,
-        id: requestId,
-        requestId,
-        status: "pending",
-        shipped: false,
-        shippedAt: null,
-      });
-      await deleteDoc(doc(db, "shippingDone", item.id));
-      await updateDoc(legacyRef, {
-        requestId,
-        status: "pending",
-        shipped: false,
-        shippedAt: null,
-      }).catch(() => {
-        setDoc(legacyRef, {
-          ...item,
-          requestId,
-          status: "pending",
-          shipped: false,
-          shippedAt: null,
-        });
-      });
-
-      if (item.requestId) {
-        await deleteDoc(doc(db, "shippingHistory", requestId));
-      }
+    const adjustable = !!item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/") ||
+      item.fulfillmentSource === "nanika-gacha" || item.fulfillmentSource === "neraiuchi" ||
+      requestId.startsWith("gacha_") || item.name?.includes("（ガチャ）");
+    const input = adjustable ? window.prompt("キャンセル時にポイントへ変換する金額を入力してください（0以上の整数）", String(item.cost ?? 0)) : String(item.cost ?? "");
+    if (input === null) return;
+    const refundPoints = Number(input);
+    if (!input.trim() || !Number.isSafeInteger(refundPoints) || refundPoints < 0) {
+      setOperationError("返還ポイントは0以上の整数で指定してください。"); return;
     }
-
-    void fetchData();
+    if (!window.confirm(`${item.userNickname}さんの「${item.name}」の発送申請を本当にキャンセルしますか？\n${refundPoints}ポイントを返し、商品在庫・何かの景品ガチャの抽選候補へ戻します。\n発送は行われず、この操作は取り消せません。`)) return;
+    operationGuard.current = true; setBusy(true); setOperationError(""); setOperationMessage("");
+    try {
+      const response = await httpsCallable<unknown, { refundPoints: number; stockRestored: boolean }>(functions, "adminCancelShipping")({
+        id: item.id, source: item.source, requestId, uid: item.uid, refundPoints, confirmed: true,
+      });
+      setOperationMessage(`申請をキャンセルし、${response.data.refundPoints}ポイントを返しました。${response.data.stockRestored ? "在庫・抽選候補を戻しました。" : "自動で戻せる在庫がないため、景品の管理状況をご確認ください。"}`);
+      await fetchData();
+    } catch (error) { setOperationError(error instanceof Error ? error.message : "キャンセル結果を確認できませんでした。同じ内容で再試行してください。"); }
+    finally { operationGuard.current = false; setBusy(false); }
   };
 
   /* --------------------------------------------------
@@ -350,12 +299,14 @@ export default function ShippingAdminPage() {
   }
 
   const isDone = (item: PendingItem) =>
-    item.source === "done" ||
+    item.status !== "cancelled" && (item.source === "done" ||
     item.source === "history" ||
     item.status === "done" ||
-    Boolean(item.shipped);
+    Boolean(item.shipped));
   const filteredList = list.filter((item) => {
     if (statusFilter === "all") return true;
+    if (statusFilter === "cancelled") return item.status === "cancelled";
+    if (item.status === "cancelled") return false;
     return statusFilter === "done" ? isDone(item) : !isDone(item);
   });
   const paginatedList = filteredList.slice((page - 1) * perPage, page * perPage);
@@ -375,11 +326,14 @@ export default function ShippingAdminPage() {
       <p style={{ color: "#555", marginTop: -12 }}>
         未発送の依頼確認と発送済み履歴を、この画面でまとめて管理できます。
       </p>
+      {operationError && <p role="alert">{operationError}</p>}
+      {operationMessage && <p role="status">{operationMessage}</p>}
 
       <div style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
         {([
           ["pending", "未発送"],
           ["done", "発送済み"],
+          ["cancelled", "キャンセル済み"],
           ["all", "すべて"],
         ] as const).map(([value, label]) => (
           <button
@@ -402,7 +356,7 @@ export default function ShippingAdminPage() {
             {label}（
             {value === "all"
               ? list.length
-              : list.filter((item) => (value === "done" ? isDone(item) : !isDone(item)))
+              : list.filter((item) => value === "cancelled" ? item.status === "cancelled" : item.status !== "cancelled" && (value === "done" ? isDone(item) : !isDone(item)))
                 .length}
             ）
           </button>
@@ -456,7 +410,7 @@ export default function ShippingAdminPage() {
                     </span>
                     <br />
                     <span style={{ fontSize: "12px", color: "#666" }}>
-                      {itemIsDone
+                      {item.status === "cancelled" ? `キャンセル済み：${item.refundPoints ?? 0}ポイント返還` : itemIsDone
                         ? `発送済み：${formatDate(item.shippedAt)}`
                         : "未発送"}
                     </span>
@@ -494,12 +448,15 @@ export default function ShippingAdminPage() {
                   </p>
 
                   <p><strong>ユーザーID：</strong> {item.uid}</p>
+                  <Link href={`/admin/users/${encodeURIComponent(item.uid)}`} style={{ display: "inline-block", padding: "8px 12px", background: "#2563eb", color: "white", borderRadius: 8 }}>ユーザー管理を開く</Link>
                   <ShippingPoints record={item} label="ポイント" admin />
                   <p><strong>選択日時：</strong> {formatDate(item.timestamp)}</p>
 
-                  {item.source !== "history" && (
+                  {item.source !== "history" && item.status !== "cancelled" && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
                     <button
-                      onClick={() => toggleShipped(item.id, itemIsDone, item)}
+                      disabled={busy}
+                      onClick={() => toggleShipped(itemIsDone, item)}
                       style={{
                         marginTop: "12px",
                         padding: "10px 16px",
@@ -513,6 +470,9 @@ export default function ShippingAdminPage() {
                     >
                       {itemIsDone ? "未発送に戻す" : "発送済みにする"}
                     </button>
+                    {!itemIsDone && <button type="button" disabled={busy} onClick={() => void cancelShipping(item)}
+                      style={{ marginTop: 12, padding: "10px 16px", background: "#dc2626", color: "white", borderRadius: 8, border: "none" }}>申請をキャンセルする</button>}
+                    </div>
                   )}
                 </div>
               )}

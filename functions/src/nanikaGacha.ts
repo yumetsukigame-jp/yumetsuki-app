@@ -81,6 +81,28 @@ async function appendPlan(tx: Tx, t: NanikaTier, n: number) {
   if (!Array.isArray(ids) || ids.length !== n % POOL_SIZE) fail("画像在庫に不整合があります");
   return (imageId: string) => tx.set(ref, { ids: [...ids, imageId] });
 }
+export async function restoreNanikaShippingPlan(tx: Tx, imageId: string, requestId: string, refundPoints: number, uid: string) {
+  const image = await tx.get(images.doc(identifier(imageId)));
+  if (!image.exists || image.get("state") !== "shipping" || image.get("fulfillmentId") !== requestId) {
+    fail("景品の発送・在庫情報が変更されています。再取得してください");
+  }
+  const t = tier(image.get("tier")), stock = await tx.get(inventory.doc(t));
+  const n = count(stock);
+  if (!Number.isSafeInteger(n + 1)) fail("在庫数が上限を超えます");
+  const append = await appendPlan(tx, t, n);
+  const receipt = await tx.get(receipts.doc(requestId));
+  if (!receipt.exists || receipt.get("uid") !== uid || receipt.get("imageId") !== imageId || receipt.get("choice") !== "shipping") fail("当選記録が一致しません");
+  return () => {
+    append(imageId);
+    tx.set(inventory.doc(t), { available: n + 1 }, { merge: true });
+    tx.update(image.ref, { state: "ready", poolIndex: n, fulfillmentId: FieldValue.delete() });
+    const cancellation = { shippingCancelled: true, cancellationPoints: refundPoints, cancelledAt: Timestamp.now() };
+    tx.update(receipt.ref, cancellation);
+    tx.set(entryRef(receipt.data()!, requestId), cancellation, { merge: true });
+    tx.set(history.doc(receipt.get("uid")).collection("entries").doc(requestId), cancellation, { merge: true });
+    tx.create(db.collection("nanikaGachaAudit").doc(), { operation: "cancel-shipping", receiptId: requestId, imageId, createdAt: Timestamp.now() });
+  };
+}
 async function removePlan(tx: Tx, t: NanikaTier, n: number, index: number) {
   if (n < 1 || index < 0 || index >= n) fail("画像在庫に不整合があります");
   const firstRef = pool(t, index), lastRef = pool(t, n - 1);
@@ -111,6 +133,8 @@ function receiptView(snapshot: Snap) {
     image: `/api/nanika-gacha/images/${d.imageId}`, fee: d.fee, exchangePoints: d.exchangePoints,
     acceptedAt: d.acceptedAt.toMillis(), deadline: d.deadline.toMillis(), choice: d.choice,
     automatic: d.automatic ?? false,
+    shippingCancelled: d.shippingCancelled === true,
+    ...(d.shippingCancelled ? { cancellationPoints: d.cancellationPoints } : {}),
     usedRight: d.usedRight ?? false,
     animationLevel: resolveGachaAnimationLevel(d.animationLevel),
   };

@@ -9,7 +9,7 @@ service cloud.firestore {
       return collection in [
         'admins', 'users', 'xAccountClaims', 'usedCodes', 'userGachaHistory',
         'questConfig', 'questRuns',
-        'gachaShippingClaims', 'rewardRedemptions',
+        'gachaShippingClaims', 'rewardRedemptions', 'shippingCancellations', 'adminPointEdits', 'shippingHistory',
         'nibuichi_user_predictions', 'nibuichi_daily', 'nibuichi_global',
         'quizzes_archive', 'neraiuchiEvents', 'neraiuchiEventsArchive',
         'neraiuchiSecrets', 'neraiuchiCounters', 'neraiuchiUserHistory', 'neraiuchiAudit',
@@ -24,7 +24,7 @@ service cloud.firestore {
         'questConfig', 'questRuns',
         'quizzes', 'neraiuchiEvents', 'neraiuchiEventsArchive', 'neraiuchiSecrets',
         'neraiuchiCounters', 'neraiuchiUserHistory', 'neraiuchiAudit',
-        'xAccountClaims', 'validCodes', 'usedCodes', 'gachaShippingClaims', 'rewardRedemptions',
+        'xAccountClaims', 'validCodes', 'usedCodes', 'gachaShippingClaims', 'rewardRedemptions', 'shippingCancellations', 'adminPointEdits',
         'nanikaGachaSlots', 'nanikaGachaRounds', 'nanikaGachaArchives',
         'nanikaGachaImages', 'nanikaGachaImageData', 'nanikaGachaInventory',
         'nanikaGachaReceipts', 'nanikaGachaPending', 'nanikaGachaHistory', 'nanikaGachaAudit', 'nanikaGachaRights'
@@ -34,6 +34,10 @@ service cloud.firestore {
     match /admins/{document=**} {
       allow read: if true;
       allow write: if false;
+    }
+    match /shippingHistory/{requestId} {
+      allow write: if isAdmin()
+        && !exists(/databases/$(database)/documents/shippingCancellations/$(requestId));
     }
     match /validCodes/{document=**} {
       allow read: if isAdmin();

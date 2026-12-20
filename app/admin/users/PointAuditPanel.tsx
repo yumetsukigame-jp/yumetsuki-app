@@ -51,6 +51,9 @@ type ShippingRecord = {
   requestedAt?: unknown;
   timestamp?: unknown;
   shippedAt?: unknown;
+  source?: string;
+  nanikaImageId?: string;
+  image?: string;
 };
 
 const toNumber = (value: unknown) =>
@@ -131,6 +134,9 @@ async function fetchPointAudit(
     (total, item) => total + toNumber(item.added),
     0
   );
+  const recordedShippingDebits = new Set(Array.from(pointHistory.values())
+    .filter(item => toNumber(item.added) < 0 && ["reward-redemption", "gacha-shipping"].includes(String(item.source)))
+    .map(item => item.requestId).filter((value): value is string => typeof value === "string"));
 
   const quizAwardSnapshots = await Promise.all(
     archivedQuizzes.docs.map((quizDoc) =>
@@ -272,7 +278,9 @@ async function fetchPointAudit(
     }
   }
   const shippingTotal = Array.from(uniqueShippingRecords.values()).reduce(
-    (total, item) => total + toNumber(item.cost),
+    (total, item) => total + (item.source === "nanika-gacha" || item.source === "neraiuchi" ||
+      item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/") ||
+      (item.requestId && recordedShippingDebits.has(item.requestId)) ? 0 : toNumber(item.cost)),
     0
   );
 

@@ -35,6 +35,7 @@ export * from "./nibuichi";
 export * from "./neraiuchi";
 export * from "./nanikaGacha";
 export * from "./fulfillment";
+export { adminCancelShipping, adminSetShippingStatus, adminEditUserPoints, adminGetPointHistory } from "./adminOperations";
 
 /* ============================================================
    ★ imageProcessor（そのまま re-export）

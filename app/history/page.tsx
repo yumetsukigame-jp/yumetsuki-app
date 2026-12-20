@@ -31,7 +31,8 @@ type HistoryItem = {
   cost?: number;
   requestedAt?: FirestoreDateLike;
   timestamp?: FirestoreDateLike;
-  status?: "pending" | "done";
+  status?: "pending" | "done" | "cancelled";
+  refundPoints?: number;
   shipped?: boolean;
   shippedAt?: FirestoreDateLike;
   [key: string]: unknown;
@@ -65,6 +66,7 @@ export default function HistoryPage() {
   const [showShipped, setShowShipped] = useState(false);
 
   const getStatusLabel = (item: HistoryItem) => {
+    if (item.status === "cancelled") return "申請キャンセル済み";
     if (item.status) {
       return item.status === "done" ? "発送済み" : "準備中";
     }
@@ -110,8 +112,8 @@ export default function HistoryPage() {
                   : typeof data.rewardName === "string"
                     ? data.rewardName
                     : "名称不明",
-              status: isDone ? "done" : "pending",
-              shipped: isDone,
+              status: data.status === "cancelled" ? "cancelled" : isDone ? "done" : "pending",
+              shipped: data.status === "cancelled" ? false : isDone,
             } as HistoryItem;
           });
         };
@@ -171,11 +173,12 @@ export default function HistoryPage() {
   if (loading) return <LoadingState />;
 
   const pendingHistory = history.filter(
-    (item) => item.status !== "done" && !item.shipped
+    (item) => item.status === "pending" && !item.shipped
   );
   const shippedHistory = history.filter(
     (item) => item.status === "done" || item.shipped
   );
+  const cancelledHistory = history.filter(item => item.status === "cancelled");
 
   const renderHistoryItems = (items: HistoryItem[]) => (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
@@ -206,6 +209,7 @@ export default function HistoryPage() {
           <div style={{ flex: 1 }}>
             <h2 style={{ fontSize: "18px" }}>{item.name}</h2>
             <ShippingPoints record={item} label="消費ポイント" />
+            {item.status === "cancelled" && <p>返還ポイント：{item.refundPoints ?? 0} pt</p>}
 
             <p>
               依頼日時：{" "}
@@ -270,6 +274,7 @@ export default function HistoryPage() {
               {renderHistoryItems(shippedHistory)}
             </div>
           )}
+          {cancelledHistory.length > 0 && <section style={{ marginTop: 24 }}><h2>キャンセル済み</h2>{renderHistoryItems(cancelledHistory)}</section>}
         </div>
       )}
     </div>

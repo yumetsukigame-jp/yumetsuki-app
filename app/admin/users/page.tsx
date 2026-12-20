@@ -17,6 +17,7 @@ import {
 } from "firebase/firestore";
 import Link from "next/link";
 import PointAuditPanel from "./PointAuditPanel";
+import PointEditor from "@/components/admin/PointEditor";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 
 const PAGE_SIZE = 50;
@@ -186,21 +187,6 @@ export default function UsersPage() {
     await loadPage(currentPage, pageCursors[currentPage - 1] ?? null);
   };
 
-  const editPoints = async (uid: string, currentPoints: number) => {
-    const input = prompt("新しいポイント数を入力してください", String(currentPoints));
-    if (input === null) return;
-
-    const newPoints = Number(input);
-    if (!Number.isSafeInteger(newPoints) || newPoints < 0) {
-      alert("0以上の整数を入力してください");
-      return;
-    }
-
-    await updateDoc(doc(db, "users", uid), { points: newPoints });
-    alert("ポイントを更新しました");
-    await refreshCurrentPage();
-  };
-
   const deleteUser = async (uid: string) => {
     if (!confirm("本当に削除しますか？")) return;
 
@@ -323,7 +309,7 @@ export default function UsersPage() {
           <UserCard
             key={user.id}
             user={user}
-            onEditPoints={editPoints}
+            onPointsSaved={refreshCurrentPage}
             onDelete={deleteUser}
             onConfirmXAccount={confirmXAccount}
             onEditXAccount={editXAccount}
@@ -374,14 +360,14 @@ export default function UsersPage() {
 
 function UserCard({
   user,
-  onEditPoints,
+  onPointsSaved,
   onDelete,
   onConfirmXAccount,
   onEditXAccount,
   onToggleSubscriber,
 }: {
   user: UserRecord;
-  onEditPoints: (uid: string, points: number) => Promise<void>;
+  onPointsSaved: () => Promise<void>;
   onDelete: (uid: string) => Promise<void>;
   onConfirmXAccount: (uid: string) => Promise<void>;
   onEditXAccount: (uid: string, currentX?: string) => Promise<void>;
@@ -492,9 +478,7 @@ function UserCard({
                 Xアカウントを編集
               </button>
             )}
-            <button onClick={() => void onEditPoints(user.id, user.points ?? 0)} style={buttonStyle("#4f46e5")}>
-              ポイント編集
-            </button>
+            <PointEditor uid={user.id} currentPoints={user.points ?? 0} onSaved={onPointsSaved} />
             <Link href={`/admin/users/${user.id}`} style={{ ...buttonStyle("#2563eb"), textDecoration: "none" }}>
               履歴を見る
             </Link>

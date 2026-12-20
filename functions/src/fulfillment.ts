@@ -80,6 +80,10 @@ export const redeemReward = callable("redeemReward", async (raw, uid) => {
       requestedAt: now, timestamp: now, status: "pending", shipped: false, ...recipient(user),
     };
     tx.update(userRef, { points: balance - cost });
+    if (cost) tx.create(db.collection("pointHistory").doc(`${receiptId}_spend`), {
+      userId: uid, source: "reward-redemption", added: -cost, requestId: receiptId,
+      reason: `商品交換：${reward.get("name")}`, pointsAfter: balance - cost, createdAt: now,
+    });
     tx.update(rewardRef, { stock: stock - 1 });
     if (grantRight) grantRight();
     else {
@@ -120,6 +124,10 @@ export const claimGachaShipping = callable("claimGachaShipping", async (raw, uid
         status: "pending", shipped: false, ...recipient(user),
       };
       tx.update(userRef, { points: balance - cost });
+      if (cost) tx.create(db.collection("pointHistory").doc(`${requestId}_spend`), {
+        userId: uid, source: "gacha-shipping", added: -cost, requestId,
+        reason: `ガチャの発送申請：${claim.get("frame")}`, pointsAfter: balance - cost, createdAt: now,
+      });
       if (grantRight) grantRight();
       else {
         tx.create(db.collection("shippingPending").doc(requestId), record);

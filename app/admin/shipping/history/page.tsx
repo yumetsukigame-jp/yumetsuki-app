@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { db } from "../../../../firebase";
+import { db, functions } from "../../../../firebase";
+import { httpsCallable } from "firebase/functions";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import ShippingPoints from "@/components/nanika-gacha/ShippingPoints";
 import {
@@ -9,15 +10,14 @@ import {
   getDocs,
   query,
   orderBy,
-  updateDoc,
   doc,
   deleteDoc,
-  Timestamp,
 } from "firebase/firestore";
 
 type HistoryItem = {
   id: string;
-  status?: "pending" | "done";
+  requestId?: string;
+  status?: "pending" | "done" | "cancelled";
   shipped?: boolean;
   shippedAt?: { toDate: () => Date } | Date | string | null;
   cost?: number;
@@ -36,6 +36,8 @@ export default function ShippingHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [openMap, setOpenMap] = useState<{ [id: string]: boolean }>({});
   const [sortKey, setSortKey] = useState("dateDesc");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,30 +67,26 @@ export default function ShippingHistoryPage() {
   }, []);
 
   // 発送済みにする
-  const markAsShipped = async (id: string) => {
-    const ref = doc(db, "shippingHistory", id);
-
-    await updateDoc(ref, {
-      shipped: true,
-      shippedAt: Timestamp.now(), // ← Firestore Timestamp に統一
-    });
-
-    setHistory((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? { ...item, shipped: true, shippedAt: Timestamp.now() }
-          : item
-      )
-    );
+  const markAsShipped = async (item: HistoryItem) => {
+    setBusy(true); setError("");
+    try {
+      await httpsCallable(functions, "adminSetShippingStatus")({
+        id: item.id, source: "history", requestId: item.requestId ?? item.id, uid: item.uid, shipped: true,
+      });
+      setHistory(prev => prev.map(value => value.id === item.id ? { ...value, status: "done", shipped: true, shippedAt: new Date() } : value));
+    } catch (error) { setError(error instanceof Error ? error.message : "発送状態を変更できませんでした。"); }
+    finally { setBusy(false); }
   };
 
   // 削除
   const deleteHistory = async (id: string) => {
     if (!confirm("本当に削除しますか？")) return;
-
-    await deleteDoc(doc(db, "shippingHistory", id));
-
-    setHistory((prev) => prev.filter((item) => item.id !== id));
+    setBusy(true); setError("");
+    try {
+      await deleteDoc(doc(db, "shippingHistory", id));
+      setHistory(prev => prev.filter(item => item.id !== id));
+    } catch (error) { setError(error instanceof Error ? error.message : "履歴を削除できませんでした。"); }
+    finally { setBusy(false); }
   };
 
   // 開閉
@@ -137,7 +135,7 @@ export default function ShippingHistoryPage() {
   };
 
   const getStatusLabel = (item: HistoryItem) =>
-    item.status === "done" || item.shipped ? "発送済み" : "準備中";
+    item.status === "cancelled" ? "申請キャンセル済み" : item.status === "done" || item.shipped ? "発送済み" : "準備中";
 
   if (loading) return <p style={{ padding: 20 }}>読み込み中…</p>;
 
@@ -146,6 +144,7 @@ export default function ShippingHistoryPage() {
       <h1 style={{ fontSize: "24px", marginBottom: "20px" }}>
         発送履歴（管理者）
       </h1>
+      {error && <p role="alert">{error}</p>}
 
       {/* 並べ替え */}
       <div style={{ marginBottom: "20px" }}>
@@ -229,9 +228,11 @@ export default function ShippingHistoryPage() {
                   <ShippingPoints record={item} label="ポイント" admin />
 
                   <div style={{ display: "flex", gap: "10px", marginTop: "12px" }}>
-                    {!item.shipped && (
+                    {item.status === "cancelled" && <p>申請キャンセル済み</p>}
+                    {!item.shipped && item.status !== "cancelled" && (
                       <button
-                        onClick={() => markAsShipped(item.id)}
+                        disabled={busy || !item.uid}
+                        onClick={() => void markAsShipped(item)}
                         style={{
                           padding: "10px 16px",
                           background: "#4f46e5",
@@ -246,6 +247,7 @@ export default function ShippingHistoryPage() {
                     )}
 
                     <button
+                      disabled={busy || item.status === "cancelled"}
                       onClick={() => deleteHistory(item.id)}
                       style={{
                         padding: "10px 16px",

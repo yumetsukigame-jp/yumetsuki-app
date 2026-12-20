@@ -1,20 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { db } from "../../../firebase";
+import { db, functions } from "../../../firebase";
+import { httpsCallable } from "firebase/functions";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import {
   collection,
   getDocs,
   query,
   orderBy,
-  updateDoc,
-  doc,
-  Timestamp,
 } from "firebase/firestore";
 
 type AdminHistoryItem = {
   id: string;
+  requestId?: string;
+  status?: "pending" | "done" | "cancelled";
   image?: string | null;
   name?: string;
   cost?: number;
@@ -29,6 +29,8 @@ type AdminHistoryItem = {
 export default function ShippingHistoryPage() {
   const [history, setHistory] = useState<AdminHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,21 +60,15 @@ export default function ShippingHistoryPage() {
   }, []);
 
   // 発送済みにする
-  const markAsShipped = async (id: string) => {
-    const ref = doc(db, "shippingHistory", id);
-
-    const shippedAt = Timestamp.now();
-
-    await updateDoc(ref, {
-      shipped: true,
-      shippedAt,
-    });
-
-    setHistory((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, shipped: true, shippedAt } : item
-      )
-    );
+  const markAsShipped = async (item: AdminHistoryItem) => {
+    setBusy(true); setError("");
+    try {
+      await httpsCallable(functions, "adminSetShippingStatus")({
+        id: item.id, source: "history", requestId: item.requestId ?? item.id, uid: item.uid, shipped: true,
+      });
+      setHistory(prev => prev.map(value => value.id === item.id ? { ...value, status: "done", shipped: true, shippedAt: new Date() } : value));
+    } catch (error) { setError(error instanceof Error ? error.message : "発送状態を変更できませんでした。"); }
+    finally { setBusy(false); }
   };
 
   // Timestamp / Date 両対応
@@ -91,6 +87,7 @@ export default function ShippingHistoryPage() {
       <h1 style={{ fontSize: "24px", marginBottom: "20px" }}>
         発送履歴（管理者）
       </h1>
+      {error && <p role="alert">{error}</p>}
 
       <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
         {history.map((item) => (
@@ -148,7 +145,7 @@ export default function ShippingHistoryPage() {
               <p>
                 <strong>発送状態：</strong>{" "}
                 <span style={{ color: item.shipped ? "green" : "orange" }}>
-                  {item.shipped ? "発送済み" : "準備中"}
+                  {item.status === "cancelled" ? "申請キャンセル済み" : item.shipped ? "発送済み" : "準備中"}
                 </span>
               </p>
 
@@ -160,9 +157,10 @@ export default function ShippingHistoryPage() {
               )}
             </div>
 
-            {!item.shipped && (
+            {!item.shipped && item.status !== "cancelled" && (
               <button
-                onClick={() => markAsShipped(item.id)}
+                disabled={busy || !item.uid}
+                onClick={() => void markAsShipped(item)}
                 style={{
                   padding: "10px 16px",
                   background: "#4f46e5",

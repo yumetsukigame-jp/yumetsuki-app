@@ -78,7 +78,7 @@ export default function NanikaReceiptCard({ receipt, onChange, serverOffset = 0,
         <button type="button" disabled={busy} onClick={() => setConfirmPoints(false)}>選択に戻る</button>
       </section>}
       </>}
-    </> : <p><strong>{receipt.choice === "shipping" ? "発送依頼済み" : `${receipt.exchangePoints}ポイント受取済み${receipt.automatic ? "（72時間経過による自動確定）" : ""}`}</strong>
+    </> : receipt.shippingCancelled ? <p><strong>発送申請キャンセル済み：{receipt.cancellationPoints ?? 0}ポイント返還</strong></p> : <p><strong>{receipt.choice === "shipping" ? "発送依頼済み" : `${receipt.exchangePoints}ポイント受取済み${receipt.automatic ? "（72時間経過による自動確定）" : ""}`}</strong>
       {receipt.choice === "shipping" && <> — <Link href="/history">発送状況を見る</Link></>}</p>}
     {error && <p role="alert" className={styles.error}>{error} 受取状況を確認できませんでした。履歴を更新して、確定しているかご確認ください。</p>}
   </section>;

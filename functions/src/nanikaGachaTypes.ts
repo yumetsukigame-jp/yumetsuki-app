@@ -36,6 +36,8 @@ export type NanikaReceipt = {
   deadline: number;
   choice: NanikaChoice;
   automatic: boolean;
+  shippingCancelled?: boolean;
+  cancellationPoints?: number;
   usedRight?: boolean;
   animationLevel: GachaAnimationLevel;
 };
