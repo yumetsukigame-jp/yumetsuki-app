@@ -5,6 +5,7 @@ import { FieldPath, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { restoreNanikaShippingPlan } from "./nanikaGacha";
 import { grantNanikaRightPlan, nanikaRightCount } from "./nanikaGachaRights";
 import { NANIKA_TIERS } from "./nanikaGachaTypes";
+import { nanikaGrantReasonError } from "./adminNanikaRightValidation";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore();
@@ -82,9 +83,8 @@ export const adminGrantNanikaRight = callable(async (raw, actor) => {
   const uid = id(data.uid), requestId = id(data.requestId);
   const tier = NANIKA_TIERS.find(tier => tier.id === data.tier)?.id;
   if (!tier || data.confirmed !== true) fail("ガチャと1回分の付与を確認してください", "invalid-argument");
-  if (data.reason !== undefined && (typeof data.reason !== "string" || data.reason.trim().length > 200 || /[<>]/.test(data.reason))) {
-    fail("付与理由は200文字以内にしてください", "invalid-argument");
-  }
+  const reasonError = nanikaGrantReasonError(data.reason);
+  if (reasonError) fail(reasonError, "invalid-argument");
   const reason = typeof data.reason === "string" ? data.reason.trim() : "";
   const receiptRef = db.collection("adminNanikaRightGrants").doc(createHash("sha256").update(`${actor}\0${requestId}`).digest("hex"));
   return db.runTransaction(async tx => {

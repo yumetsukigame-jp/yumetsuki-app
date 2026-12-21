@@ -180,7 +180,7 @@ export const getQuest = callable(async (raw, context) => {
         latest.data() as QuestAccount, eligibility.allowedSlots, activeRun.version);
       if (activeRun.state === "published" && d.archive !== true) {
         if (slotId > eligibility.allowedSlots) reason ??= "現在この枠の参加資格がありません";
-        prepared.write();
+        if (prepared.needsWrite) prepared.write();
       }
       return slotView(prepared.account, prepared.plays, slotId, eligibility.allowedSlots);
     });

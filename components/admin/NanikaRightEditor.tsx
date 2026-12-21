@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { auth } from "@/firebase";
 import { callNanika, NANIKA_TIERS, type NanikaTier } from "@/app/lib/nanikaGacha";
 import styles from "./userAdmin.module.css";
+import { isRejectedNanikaGrant, nanikaGrantReasonError } from "@/functions/src/adminNanikaRightValidation";
 
 type Request = { uid: string; tier: NanikaTier; requestId: string; confirmed: true; reason: string };
 type Rights = { tier: NanikaTier; remainingRights: number }[];
@@ -61,6 +62,12 @@ export default function NanikaRightEditor({ uid, nickname, xAccount }: {
     if (guard.current || !actor || !tier || !rights) return;
     const ticket = generation.current;
     const data: Request = request ?? { uid, tier, requestId: crypto.randomUUID(), confirmed: true, reason: reason.trim() };
+    const reasonError = nanikaGrantReasonError(data.reason);
+    if (reasonError) {
+      setRequest(null); setOpen(false); setError(reasonError);
+      try { sessionStorage.removeItem(key(actor)); } catch { /* Allow correction in memory. */ }
+      return;
+    }
     guard.current = true; setBusy(true); setError(""); setStatus(""); setRequest(data);
     try { sessionStorage.setItem(key(actor), JSON.stringify(data)); } catch { /* Keep the same request in memory. */ }
     try {
@@ -69,10 +76,20 @@ export default function NanikaRightEditor({ uid, nickname, xAccount }: {
       setRequest(null); setOpen(false); setRights(null);
       try { sessionStorage.removeItem(key(actor)); } catch { /* The server keeps the receipt. */ }
       setStatus(`${label}の当選権利を1回付与しました。`);
-      const result = await callNanika("adminGetUserNanikaRights", { uid });
-      if (ticket === generation.current) setRights(result.items);
+      try {
+        const result = await callNanika("adminGetUserNanikaRights", { uid });
+        if (ticket === generation.current) setRights(result.items);
+      } catch {
+        if (ticket === generation.current) setError("付与は完了しています。現在の権利数を取得できませんでした。「権利を再取得」で確認してください。");
+      }
     } catch (error) {
-      if (ticket === generation.current) setError(error instanceof Error ? error.message : "結果を確認できません。同じ内容で再試行してください。");
+      if (ticket === generation.current) {
+        if (isRejectedNanikaGrant(error)) {
+          setRequest(null); setOpen(false);
+          try { sessionStorage.removeItem(key(actor)); } catch { /* Allow correction in memory. */ }
+        }
+        setError(error instanceof Error ? error.message : "結果を確認できません。同じ内容で再試行してください。");
+      }
     } finally { if (ticket === generation.current) { guard.current = false; setBusy(false); } }
   }
   return <section className={styles.card} aria-label="何かのガチャの当選権利">

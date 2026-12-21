@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 const { rules } = require("./quest-fixtures.cjs");
-let data = new Map(), chain = Promise.resolve(), serial = 0, retry = false;
+let data = new Map(), chain = Promise.resolve(), serial = 0, retry = false, committedWrites = 0;
 class Timestamp {
   constructor(seconds, nanoseconds = 0) { Object.assign(this, { seconds, nanoseconds }); }
   static now() { return new Timestamp(1800000000); }
@@ -71,6 +71,7 @@ class Tx {
       if (op === "delete") { next.delete(ref.path); continue; }
       next.set(ref.path, { ...(op === "update" ? copy(next.get(ref.path) ?? {}) : {}), ...copy(v) });
     }
+    committedWrites += this.writes.length;
     data = next;
   }
 }
@@ -104,7 +105,7 @@ const { validateQuestDraft } = require("../lib/quest/config");
 const call = (api, name, request, uid = "admin") => api[name].run(request, { auth: { uid } });
 const runRef = "questRuns/run";
 function fixture(benefit, count, players) {
-  data = new Map(); retry = false;
+  data = new Map(); retry = false; committedWrites = 0;
   data.set("admins/admin", {});
   data.set(runRef, { title: "Fixture", rules: { ...rules, psaLimit: count, psaRanking: true,
     presentReward: { winnerCount: count, selection: "fragment_rank", ...(benefit ? { benefit } : {}) } },
@@ -592,4 +593,61 @@ test("point history retains target dates and recorded allocation without guessin
   const legacy = (await call(operations, "adminGetPointHistory", { uid: "a" })).items[0];
   assert.equal(legacy.source, "nibuichi"); assert.equal(legacy.totalRewardPoints, 500);
   assert.equal(legacy.allocatedPoints, 166); assert.equal(legacy.winnerCount, null);
+});
+
+
+test("ordinary Quest reads and slot switches perform zero writes after initialization", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  const before = copy([...data.entries()]); committedWrites = 0;
+  for (const slotId of [1, 2, 3, 1]) await call(quest, "getQuest", { slotId }, "a");
+  assert.equal(committedWrites, 0);
+  assert.deepEqual([...data.entries()], before);
+});
+test("display migrates legacy progress once and preserves fragments, requests and rewards", async () => {
+  openFixture();
+  const legacy = { ...initialQuestState(), tileId: "s2-05", version: 7, used: 4,
+    psaFragments: 4, publicId: "old", displayName: "Alice", normalGranted: 5, result: null,
+    presentReward: { benefit: { kind: "shipping", name: "Gift" }, status: "claimed" } };
+  data.set(`${runRef}/players/a`, legacy);
+  data.set(`${runRef}/players/a/actions/old`, { fingerprint: "preserve" });
+  committedWrites = 0;
+  const first = await call(quest, "getQuest", {}, "a");
+  assert.ok(committedWrites > 0); assert.equal(first.sharedFragments, 4);
+  assert.equal(first.player.version, 7); assert.equal(first.player.presentReward.status, "claimed");
+  assert.deepEqual(first.slots.map(s => s.psaFragments), [4, 0, 0]);
+  assert.equal(data.get(`${runRef}/players/a/actions/old`).fingerprint, "preserve");
+  committedWrites = 0; await call(quest, "getQuest", { slotId: 3 }, "a");
+  assert.equal(committedWrites, 0);
+});
+test("display saves changed slot eligibility once without resetting unavailable plays", async () => {
+  openFixture(["@a"]); await call(quest, "joinQuest", { runId: "run" }, "a");
+  data.get(runRef).xAccountList = ["@a", "@a", "@a"]; committedWrites = 0;
+  assert.equal((await call(quest, "getQuest", { slotId: 3 }, "a")).allowedSlots, 3);
+  assert.ok(committedWrites > 0);
+  seedPlay(3, { psaFragments: 2 });
+  await call(quest, "getQuest", {}, "a");
+  data.get(runRef).xAccountList = ["@a"]; committedWrites = 0;
+  const reduced = await call(quest, "getQuest", { slotId: 3 }, "a");
+  assert.ok(committedWrites > 0); assert.ok(reduced.reason);
+  assert.equal(reduced.sharedFragments, 2); assert.equal(reduced.slots.length, 3);
+  committedWrites = 0; await call(quest, "getQuest", {}, "a");
+  assert.equal(committedWrites, 0);
+});
+test("reason validation and retry decisions allow correction only for confirmed rejection", async () => {
+  const { nanikaGrantReasonError, isRejectedNanikaGrant } = require("../lib/adminNanikaRightValidation");
+  assert.equal(nanikaGrantReasonError("任意の理由"), null);
+  assert.equal(nanikaGrantReasonError(undefined), null);
+  assert.match(nanikaGrantReasonError("<修正>"), /< と >/);
+  assert.ok(nanikaGrantReasonError("あ".repeat(201)));
+  for (const code of ["invalid-argument", "functions/invalid-argument"]) assert.equal(isRejectedNanikaGrant({ code }), true);
+  for (const code of ["functions/internal", "functions/unavailable", "functions/deadline-exceeded", "functions/already-exists"]) {
+    assert.equal(isRejectedNanikaGrant({ code }), false);
+  }
+  assert.equal(isRejectedNanikaGrant(null), false);
+  fixture({ kind: "shipping", name: "Gift" }, 1, [["a", 1]]);
+  const request = { uid: "a", tier: "satellite", requestId: "rejected", confirmed: true, reason: "<test>" };
+  await assert.rejects(call(operations, "adminGrantNanikaRight", request), e => e.code === "invalid-argument" && /< と >/.test(e.message));
+  assert.equal([...data.keys()].filter(p => p.startsWith("adminNanikaRightGrants/")).length, 0);
+  await call(operations, "adminGrantNanikaRight", { ...request, reason: "訂正済み" });
+  assert.equal([...data.keys()].filter(p => p.startsWith("adminNanikaRightGrants/")).length, 1);
 });

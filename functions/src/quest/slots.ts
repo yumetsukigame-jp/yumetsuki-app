@@ -57,6 +57,11 @@ export async function prepareQuestSlots(tx: FirebaseFirestore.Transaction, ref: 
     sharedFragments: plays.reduce((sum, play) => sum + validFragments(play), 0),
     psaFragments: plays.reduce((sum, play) => sum + validFragments(play), 0),
     fragmentVersion: previous.fragmentVersion ?? 0 };
+  // Routine reads do not rewrite every play and ranking row. Mutating callers still
+  // use write() unconditionally; display reads persist only migration/eligibility repairs.
+  const needsWrite = plays.some(play => !snapshots[(play.slotId ?? 1) - 1].exists) ||
+    (["schemaVersion", "allowedSlots", "initialAllowedSlots", "eligibilityVersion",
+      "sharedFragments", "psaFragments", "fragmentVersion"] as const).some(key => previous[key] !== account[key]);
   const runRef = ref.parent.parent!;
   function write() {
     const first = plays.find(play => play.slotId === 1)!;
@@ -79,5 +84,5 @@ export async function prepareQuestSlots(tx: FirebaseFirestore.Transaction, ref: 
       displayName: account.displayName, tileId: "s1-01", level: 1, used: 0,
       score: account.sharedFragments, sharedFragments: account.sharedFragments });
   }
-  return { account, plays, write };
+  return { account, plays, write, needsWrite };
 }
