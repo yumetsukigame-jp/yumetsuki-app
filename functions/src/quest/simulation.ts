@@ -1,6 +1,7 @@
 import { advanceQuest, questResult, questTile } from "./engine";
 import { initialQuestState } from "./engine";
 import { applyQuestPsa } from "./psa";
+import { questPresentReward, questRewardRanked } from "./rewards";
 import type { QuestRules, QuestSimulation, QuestState } from "./types";
 
 export function questRandom(seed: number) {
@@ -16,10 +17,11 @@ function resolve(state: QuestState, rules: QuestRules, random: () => number,
 export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSimulation["policy"] = "mixed",
   shortcutUse = true, seed = 20261123): QuestSimulation {
   const random = questRandom(seed);
-  const trackPsa = (rules.psaLimit ?? 0) > 0 && !rules.psaRanking;
+  const trackPsa = questPresentReward(rules).winnerCount > 0;
+  const ranked = questRewardRanked(rules);
   const applyPsa = (previous: QuestState, next: QuestState) => {
     if (!trackPsa || previous === next) return next;
-    const prize = applyQuestPsa(previous, next, 1);
+    const prize = applyQuestPsa(previous, next, 1, ranked);
     next.psaFragments = prize.fragments;
     next.psaReserved = prize.reserved;
     if (prize.collected) next.psaCollectedTiles = [...(previous.psaCollectedTiles ?? []), next.tileId];
@@ -29,7 +31,8 @@ export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSi
   };
   const result: QuestSimulation = { trials, policy, shortcutUse, groups: { top: 0, upper: 0, middle: 0, lower: 0 },
     stage3: 0, stage4: 0, shortcutOffered: 0, rescued: 0,
-    ...(trackPsa ? { psaTickets: { top: 0, upper: 0, middle: 0, lower: 0 } } : {}) };
+    ...(trackPsa && !ranked ? { psaTickets: { top: 0, upper: 0, middle: 0, lower: 0 } } : {}),
+    ...(trackPsa && ranked ? { presentEligible: { top: 0, upper: 0, middle: 0, lower: 0 } } : {}) };
   for (let i = 0; i < trials; i++) {
     let state = initialQuestState();
     const dice = Array.from({ length: rules.maxTurns }, () => 1 + Math.floor(random() * 6));
@@ -47,6 +50,7 @@ export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSi
     const group = questResult(state, rules).group;
     result.groups[group]++;
     if (state.psaReserved && result.psaTickets) result.psaTickets[group]++;
+    if (result.presentEligible && (state.psaFragments ?? 0) > 0 && !state.reachedStages.includes(4)) result.presentEligible[group]++;
     if (state.reachedStages.includes(3)) result.stage3++;
     if (state.reachedStages.includes(4)) result.stage4++;
     if (state.rescueUsed) result.rescued++;

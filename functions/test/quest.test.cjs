@@ -11,6 +11,14 @@ const { QUEST_LEVEL_LIMIT, questLevelLimit } = require("../lib/quest/level");
 const state = (overrides = {}) => ({ ...initialQuestState(), ...overrides });
 const roll = (s, die) => advanceQuest(s, "roll", rules, die);
 
+test("present ranking simulations count eligibility without claiming a fixed quota or legacy reservation", () => {
+  const ranked = simulateQuest({ ...rules, psaLimit: 2, psaRanking: true,
+    presentReward: { winnerCount: 2, selection: "fragment_rank", benefit: { kind: "shipping", name: "Fixture" } } }, 200);
+  assert.ok(Object.values(ranked.presentEligible).reduce((a, b) => a + b, 0) > 2);
+  assert.equal(ranked.presentEligible.top, 0);
+  assert.equal(ranked.psaTickets, undefined);
+});
+
 test("the complete authoritative 76-tile board is preserved, connected and versioned", () => {
   const original = require("node:fs").readFileSync(require.resolve("../src/quest/board-v2.json"));
   assert.equal(createHash("sha256").update(original).digest("hex"), "38a97ea2234df489a407637f358db616cd7222a9e6bc87a6327c7d26a4182c13");
@@ -315,7 +323,7 @@ test("PSA fragments reserve the fifth item only if a slot remains and never repe
   assert.equal(applyQuestPsa(p, next, 1).newlyReserved, true);
   assert.equal(applyQuestPsa(p, next, 0).fragments, 4);
   assert.equal(applyQuestPsa({ ...p, psaCollectedTiles: [next.tileId] }, next, 1).collected, false);
-  assert.ok(previewQuestRoll(p, psaRules, 2, 1).events.includes("PSAチケット枠を確保"));
+  assert.ok(previewQuestRoll(p, psaRules, 2, 1).events.includes("プレゼント枠を確保"));
   assert.ok(!previewQuestRoll(p, psaRules, 2, 0).events.some(line => line.includes("PSA")));
   assert.ok(!previewQuestRoll(p, rules, 2, 1).events.some(line => line.includes("PSA")));
 });
@@ -341,7 +349,7 @@ test("PSA roll previews match one-time rewards and tower loss without modifying 
   assert.equal(preview.starPoints, advanceQuest(p, "roll", psaRules, 1).starPoints - p.starPoints);
   assert.deepEqual(p, before);
   const tower = state({ tileId: "s3-20", psaReserved: true });
-  assert.ok(previewQuestRoll(tower, psaRules, 1, 0).events.includes("PSAチケット枠が失効"));
+  assert.ok(previewQuestRoll(tower, psaRules, 1, 0).events.includes("プレゼント枠が失効"));
   const returned = state({ reachedStages: [1, 2, 3, 4], psaFragments: 4 });
   const next = advanceQuest(returned, "roll", psaRules, 2);
   assert.equal(applyQuestPsa(returned, next, 2).collected, false);

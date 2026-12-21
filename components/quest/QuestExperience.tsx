@@ -4,14 +4,15 @@ import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { onAuthStateChanged } from "firebase/auth";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { auth } from "@/firebase";
 import { formatJstDateTime } from "@/app/lib/dateTime";
-import { questCall, questError, questFlags, questGroups, type QuestView } from "@/app/lib/quest";
+import { questCall, questError, questFlags, questGroups, questSlots, type QuestView } from "@/app/lib/quest";
 import { questBoard, questGoalDistance, questNextDiceRelease, questPercent, questResult, questTile, releasedQuestDice } from "@/functions/src/quest/engine";
 import { questDieSteps, questWorkday } from "@/functions/src/quest/workday";
 import { previewQuestRoll, PSA_FRAGMENT_TARGET } from "@/functions/src/quest/psa";
 import { QUEST_LEVEL_LIMIT, questLevelLimit } from "@/functions/src/quest/level";
+import { questPresentReward, questRewardLabel, questRewardRanked } from "@/functions/src/quest/rewards";
 import type { QuestAction, QuestPlayer, QuestStep } from "@/functions/src/quest/types";
 import QuestBoard from "./QuestBoard";
 import QuestRanking from "./QuestRanking";
@@ -19,19 +20,26 @@ import QuestDicePreview from "./QuestDicePreview";
 import { questPositionLabel } from "./questPosition";
 import styles from "./quest.module.css";
 
-type Request = { runId: string; version: number; requestId: string; action: QuestAction | "sync" };
+type Request = { runId: string; slotId: number; version: number; requestId: string; action: QuestAction | "sync" };
 const rankOrder = ["lower", "middle", "upper", "top"] as const;
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-const requestKey = (uid: string, runId: string) => `quest-request:${uid}:${runId}`;
-function savedRequest(uid: string, runId: string): Request | null {
+const requestKey = (uid: string, runId: string, slotId: number) => `quest-request:${uid}:${runId}:${slotId}`;
+function savedRequest(uid: string, runId: string, slotId: number): Request | null {
   try {
-    const value = JSON.parse(localStorage.getItem(requestKey(uid, runId)) ?? "null");
+    const value = JSON.parse(localStorage.getItem(requestKey(uid, runId, slotId)) ??
+      (slotId === 1 ? localStorage.getItem(`quest-request:${uid}:${runId}`) : null) ?? "null");
     return value?.runId === runId && typeof value.requestId === "string" && Number.isInteger(value.version) &&
-      ["roll", "bridge", "flower", "shortcut-use", "shortcut-skip", "rescue", "sync"].includes(value.action) ? value : null;
+      (value.slotId === slotId || (slotId === 1 && value.slotId === undefined)) &&
+      ["roll", "bridge", "flower", "shortcut-use", "shortcut-skip", "rescue", "sync"].includes(value.action)
+      ? { ...value, slotId } : null;
   } catch { return null; }
 }
-export default function QuestExperience({ archiveId, rankingOnly = false, selectedRunId }: { archiveId?: string; rankingOnly?: boolean; selectedRunId?: string }) {
+export default function QuestExperience({ archiveId, rankingOnly = false, selectedRunId, selectedSlotId: routeSlotId = 1 }: {
+  archiveId?: string; rankingOnly?: boolean; selectedRunId?: string; selectedSlotId?: number;
+}) {
   const router = useRouter();
+  const [archiveSlotId, setArchiveSlotId] = useState(1);
+  const selectedSlotId = archiveId ? archiveSlotId : routeSlotId;
   const gameMode = !!selectedRunId && !archiveId && !rankingOnly;
   const selecting = !selectedRunId && !archiveId && !rankingOnly;
   const [uid, setUid] = useState<string | null | undefined>(undefined);
@@ -53,18 +61,41 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const [scoreChange, setScoreChange] = useState("");
   const [boardFocus, setBoardFocus] = useState(0);
   const playArea = useRef<HTMLDivElement>(null);
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]), focusSlot = useRef<number | null>(null);
+  const panelId = useId();
+  const requests = useRef(new Map<string, Request>());
+  const shared = useRef(new Map<string, { sharedFragments: number; fragmentVersion: number }>());
+  const scope = useRef("");
+  useLayoutEffect(() => {
+    scope.current = `${archiveId ?? selectedRunId ?? ""}:${selectedSlotId}`;
+    return () => { scope.current = ""; };
+  }, [archiveId, selectedRunId, selectedSlotId]);
   const offset = useRef(0), locked = useRef(false), generation = useRef(0);
+  const rememberShared = useCallback((value: QuestView, actor?: string) => {
+    if (!value.run || !actor) return value;
+    const key = `${actor}:${value.run.id}`;
+    const latest = shared.current.get(key);
+    const next = { sharedFragments: value.sharedFragments ?? value.player?.psaFragments ?? 0, fragmentVersion: value.fragmentVersion ?? 0 };
+    if (latest && latest.fragmentVersion > next.fragmentVersion) return { ...value, ...latest };
+    shared.current.set(key, next);
+    return { ...value, ...next };
+  }, []);
   const reload = useCallback(async () => {
     const ticket = generation.current;
+    const expectedScope = `${archiveId ?? selectedRunId ?? ""}:${selectedSlotId}`;
     const actor = auth.currentUser?.uid;
-    const value = await questCall<QuestView>("getQuest", archiveId ? { runId: archiveId, archive: true } : selectedRunId ? { runId: selectedRunId } : {});
-    if (ticket !== generation.current) return;
+    const result = await questCall<QuestView>("getQuest", { slotId: selectedSlotId,
+      ...(archiveId ? { runId: archiveId, archive: true } : selectedRunId ? { runId: selectedRunId } : {}) });
+    if (ticket !== generation.current || scope.current !== expectedScope || auth.currentUser?.uid !== actor) return;
+    if (result.slotId !== undefined && result.slotId !== selectedSlotId) throw new Error("表示するプレイ枠を確認して再読み込みしてください。");
+    const value = rememberShared(result, actor);
     offset.current = value.serverNow - Date.now(); setClock(value.serverNow); setView(value);
     if (actor && value.run && !archiveId) {
-      const request = savedRequest(actor, value.run.id);
-      setPending(previous => request ?? (previous?.runId === value.run!.id ? previous : null));
+      const request = requests.current.get(requestKey(actor, value.run.id, selectedSlotId)) ?? savedRequest(actor, value.run.id, selectedSlotId);
+      if (request) requests.current.set(requestKey(actor, value.run.id, selectedSlotId), request);
+      setPending(request);
     }
-  }, [archiveId, selectedRunId]);
+  }, [archiveId, selectedRunId, selectedSlotId, rememberShared]);
   useEffect(() => {
     let ticket = generation.current;
     const unsubscribe = onAuthStateChanged(auth, user => {
@@ -78,27 +109,40 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     return () => { unsubscribe(); generation.current = ticket + 1; };
   }, [reload]);
   useEffect(() => {
+    if (!loading && view?.player && focusSlot.current === selectedSlotId) {
+      tabs.current[selectedSlotId - 1]?.focus(); focusSlot.current = null;
+    }
+  }, [loading, view, selectedSlotId]);
+  useEffect(() => {
     const timer = setInterval(() => setClock(Date.now() + offset.current), 1000);
     return () => clearInterval(timer);
   }, []);
-  async function operation(work: () => Promise<void>) {
+  async function operation(work: (current: () => boolean) => Promise<void>) {
     if (locked.current) return;
     const ticket = generation.current;
+    const expectedScope = scope.current, actor = auth.currentUser?.uid;
+    const current = () => ticket === generation.current && scope.current === expectedScope && auth.currentUser?.uid === actor;
     locked.current = true; setBusy(true); setError(""); setStatus("");
-    try { await work(); }
-    catch (error) { if (ticket === generation.current) setError(questError(error)); }
-    finally { if (ticket === generation.current) { locked.current = false; setBusy(false); } }
+    try { await work(current); }
+    catch (error) { if (current()) setError(questError(error)); }
+    finally { if (current()) { locked.current = false; setBusy(false); } }
   }
   function clearRequest(request: Request, actor: string) {
-    try { localStorage.removeItem(requestKey(actor, request.runId)); } catch { /* The in-memory request remains usable without storage. */ }
+    requests.current.delete(requestKey(actor, request.runId, request.slotId));
+    try {
+      localStorage.removeItem(requestKey(actor, request.runId, request.slotId));
+      if (request.slotId === 1) localStorage.removeItem(`quest-request:${actor}:${request.runId}`);
+    } catch { /* The in-memory request remains usable without storage. */ }
     setPending(null);
   }
   async function act(action: Request["action"], retry?: Request) {
     const actor = auth.currentUser?.uid, run = view?.run, player = view?.player;
-    if (!actor || actor !== uid || !run || !player || archiveId || (pending && !retry)) return;
+    if (!actor || actor !== uid || !run || !player || archiveId || view?.reason || (pending && !retry) ||
+        (retry && retry.slotId !== selectedSlotId)) return;
     await operation(async () => {
       const ticket = generation.current;
-      const current = () => ticket === generation.current && auth.currentUser?.uid === actor;
+      const expectedScope = scope.current;
+      const current = () => ticket === generation.current && auth.currentUser?.uid === actor && scope.current === expectedScope;
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
       const focusMap = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
         const map = playArea.current?.querySelector("[data-quest-map]");
@@ -106,15 +150,16 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         resolve();
       })));
       setScoreChange(""); setTileReward(null); setChecking(!!retry); setConfirmedDie(null);
-      const request: Request = retry ?? { runId: run.id, version: player.version, action, requestId: crypto.randomUUID() };
+      const request: Request = retry ?? { runId: run.id, slotId: selectedSlotId, version: player.version, action, requestId: crypto.randomUUID() };
       setPending(request);
-      try { localStorage.setItem(requestKey(actor, run.id), JSON.stringify(request)); } catch { /* Progress is always persisted by the server, not browser storage. */ }
+      requests.current.set(requestKey(actor, run.id, selectedSlotId), request);
+      try { localStorage.setItem(requestKey(actor, run.id, selectedSlotId), JSON.stringify(request)); } catch { /* Progress is always persisted by the server, not browser storage. */ }
       try {
         if (["roll", "bridge", "flower", "shortcut-use"].includes(action)) {
           setBoardFocus(value => value + 1);
           await focusMap();
         }
-        if (auth.currentUser?.uid !== actor) return;
+        if (!current()) return;
         if (action === "roll" && !retry) {
           const day = questWorkday(run.rules, player.used + 1);
           const cutIns = [
@@ -125,7 +170,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           setOverlay({ ...cutIns[player.used % cutIns.length], detail: day?.message, kind: "dice", festive: day?.festive });
         }
         const [result] = await Promise.all([
-          questCall<{ player: QuestPlayer; replay: boolean }>("actQuest", request),
+          questCall<{ player: QuestPlayer; replay: boolean; sharedFragments?: number; fragmentVersion?: number }>("actQuest", request),
           action === "roll" && !retry && !reduced ? wait(1080) : Promise.resolve(),
         ]);
         if (!current()) return;
@@ -180,9 +225,10 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         const signed = (value: number) => value > 0 ? "+" + value : String(value);
         setScoreChange([moveScore && `到達 ${signed(moveScore)}点`, levelScore && `レベル ${signed(levelScore)}点`].filter(Boolean).join(" ／ "));
         const fragmentDelta = (result.player.psaFragments ?? 0) - (player.psaFragments ?? 0);
-        const psaMessage = result.player.psaReserved && !player.psaReserved ? "PSAチケット枠を確保！" :
-          player.psaReserved && !result.player.psaReserved ? "第４ステージ到達 · PSAチケット枠が失効" :
-          fragmentDelta > 0 ? "PSAのかけら ＋1" : fragmentDelta < 0 ? "PSAのかけらが消滅しました" : "";
+        const psaMessage = result.player.psaReserved && !player.psaReserved ? "プレゼント枠を確保！" :
+          player.psaReserved && !result.player.psaReserved ? "第４ステージ到達 · プレゼント枠が失効" :
+          fragmentDelta > 0 ? `${selectedSlotId}枠目のプレゼントのかけら ＋${fragmentDelta}` :
+          fragmentDelta < 0 ? `${selectedSlotId}枠目の${-fragmentDelta}個が消滅しました。共通のかけらは${result.sharedFragments ?? result.player.psaFragments ?? 0}個です` : "";
         const rewardText = [...sums].map(([label, points]) => `${label} ＋${points}`).join(" ／ ");
         if (earned > 0 || psaMessage) setOverlay({
           title: psaMessage || `星ポイント ＋${earned}`, kind: "reward",
@@ -193,7 +239,9 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         const promoted = rankOrder.indexOf(afterGroup) > rankOrder.indexOf(beforeGroup) &&
           (!(run.rules.upperSeats || run.rules.lowerSeats) || afterGroup === "top");
         setFrames([]);
-        setView(previous => previous?.run?.id === run.id ? { ...previous, player: result.player, dueDice: 0, forecast: null } : previous);
+        setView(previous => previous?.run?.id === run.id && (previous.slotId ?? selectedSlotId) === selectedSlotId
+          ? rememberShared({ ...previous, player: result.player, dueDice: 0, forecast: null,
+            sharedFragments: result.sharedFragments ?? previous.sharedFragments, fragmentVersion: result.fragmentVersion ?? previous.fragmentVersion }, actor) : previous);
         clearRequest(request, actor);
         setStatus([`出目 ${result.player.lastDie ?? "—"}`, earned > 0 && `星ポイント ＋${earned} ${rewardText}`, psaMessage, result.player.level > player.level && `Lv.${player.level} → ${result.player.level}`].filter(Boolean).join(" · "));
         if (["roll", "bridge", "flower", "shortcut-use"].includes(action)) await focusMap();
@@ -207,7 +255,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           if (current()) setOverlay(null);
         }
       } catch (error) {
-        if (auth.currentUser?.uid !== actor) return;
+        if (!current()) return;
         setOverlay(null); setTileReward(null); setFrames([]);
         const code = (error as { code?: string }).code;
         if (["functions/aborted", "functions/failed-precondition", "functions/invalid-argument", "functions/permission-denied", "functions/already-exists", "functions/not-found"].includes(code ?? "")) {
@@ -219,12 +267,23 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     });
   }
   const run = view?.run, player = view?.player;
+  const identity = questSlots.find(slot => slot.id === selectedSlotId) ?? questSlots[0];
+  const allowedSlots = view?.allowedSlots ?? 1;
+  const slotCount = Math.max(allowedSlots, view?.slots?.length ?? 1);
+  function switchSlot(slotId: number) {
+    if (!Number.isInteger(slotId) || slotId < 1 || locked.current || busy || overlay || frames.length ||
+        slotId === selectedSlotId || slotId > allowedSlots || !run) return;
+    generation.current++; focusSlot.current = slotId;
+    setView(null); setLoading(true); setPending(null); setError(""); setStatus(""); setEventId("");
+    if (archiveId) setArchiveSlotId(slotId);
+    else router.push(`/quest/play/${encodeURIComponent(run.id)}?slot=${slotId}`, { scroll: false });
+  }
   const open = !!run && !archiveId && run.state === "published" && clock >= run.startsAt && clock < run.endsAt;
   const dueDice = run && player && open && run.rules.distribution.mode !== "admin"
     ? Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, clock) - player.normalGranted)
     : view?.dueDice ?? 0;
   const nextRelease = run ? questNextDiceRelease(run.rules, run.startsAt, run.endsAt, clock) : null;
-  const canRoll = open && !!player && !player.result && !player.pending && player.used < run.rules.maxTurns && questTile(player.tileId).kind !== "finish" &&
+  const canRoll = open && !view?.reason && !!player && !player.result && !player.pending && player.used < run.rules.maxTurns && questTile(player.tileId).kind !== "finish" &&
     player.used < player.normalGranted + dueDice;
   const evaluation = player && run ? player.result ?? questResult(player, run.rules) : null;
   const grade = evaluation?.group ?? null;
@@ -241,11 +300,15 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const likely = counts ? rankOrder.reduce((best, group) => counts[group] > counts[best] ? group : best) : null;
   const workday = run && player ? questWorkday(run.rules, player.used + 1) : null;
   const quotaMode = !!(run?.rules.upperSeats || run?.rules.lowerSeats);
-  const rankedPsa = run?.rules.psaRanking === true;
+  const rankedPsa = !!run && questRewardRanked(run.rules);
+  const reward = run ? run.rewardSnapshot ?? questPresentReward(run.rules) : null;
+  const benefit = player?.presentReward?.benefit ?? reward?.benefit;
+  const rewardLabel = questRewardLabel(benefit);
+  const rewardIssued = player?.presentReward?.status === "issued" || player?.presentReward?.status === "claimed" || player?.psaTicketIssued === true;
   const dicePreview = canRoll && !busy && !pending && player && run
     ? Array.from({ length: 6 }, (_, index) => previewQuestRoll(player, run.rules, index + 1, run.psaRemaining ?? 0))
     : null;
-  const canRescue = open && player && run.rules.rescue.enabled && !player.rescueUsed && player.rescueCredits > 0 &&
+  const canRescue = open && !view?.reason && player && run.rules.rescue.enabled && !player.rescueUsed && player.rescueCredits > 0 &&
     player.used >= run.rules.rescue.fromTurn && player.score < run.rules.rescue.belowScore;
   const completed = !!player && !player.pending && (player.used >= (run?.rules.maxTurns ?? 0) || questTile(player.tileId).kind === "finish");
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
@@ -256,24 +319,33 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       <span className={styles.levelFill} style={{ width: `${questPercent(player.score, run.rules) - questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
     </div>
   </div>;
-  const psaStatus = run && player && !!run.rules.psaLimit && <div className={styles.psaPanel}>
+  const psaStatus = run && player && !!reward?.winnerCount && <div className={styles.psaPanel}>
     <Image src="/quest/psa-fragment.png" alt="" width={42} height={42} />
-    <strong>{player.psaTicketIssued ? "何かのPSAガチャ チケット獲得" : player.psaReserved
-      ? `PSAチケット枠を確保済み${settling ? " · 結果確定後に付与" : ""}` : rankedPsa ? `PSAのかけら ${player.psaFragments ?? 0}個` : `PSAのかけら ${player.psaFragments ?? 0}／${PSA_FRAGMENT_TARGET}`}</strong>
-    {!rankedPsa && !player.psaTicketIssued && <div className={styles.fragmentCollection} aria-hidden="true">
+    <strong>{rewardIssued ? `${rewardLabel}を獲得` : player.presentReward?.status === "pending" ? "報酬の発行は管理者の確認待ちです" : player.psaReserved
+      ? `プレゼント枠を確保済み${settling ? " · 結果確定後に付与" : ""}` : rankedPsa ? `プレゼントのかけら ${player.psaFragments ?? 0}個` : `プレゼントのかけら ${player.psaFragments ?? 0}／${PSA_FRAGMENT_TARGET}`}</strong>
+    {!rankedPsa && !rewardIssued && <div className={styles.fragmentCollection} aria-hidden="true">
       {Array.from({ length: PSA_FRAGMENT_TARGET }, (_, index) =>
         <Image key={index} src="/quest/psa-fragment.png" alt="" width={24} height={24}
           data-filled={player.psaReserved || index < (player.psaFragments ?? 0)} />)}
     </div>}
-    {player.psaTicketIssued ? <Link href="/nanika-gacha">何かのPSAガチャへ</Link>
-      : rankedPsa ? <small>{player.reachedStages.includes(4) ? "第４ステージ到達でかけらは失効しました。"
-        : player.result ? "今回はチケットの対象外でした。"
-        : `終了時にかけらの多い方から${run.rules.psaLimit}人。第４ステージで失効します。`}</small>
+    {rewardIssued && benefit?.kind === "shipping" ? <div>
+      {player.presentReward?.status === "claimed" ? <><p>発送申請を受け付けました。</p><Link href="/my-reward">受取画面へ</Link></> :
+        <button type="button" disabled={busy} onClick={() => void operation(async current => {
+          if (!window.confirm(`「${benefit.name}」の発送を申し込みます。費用は0ptです。`)) return;
+          await questCall("claimQuestPresentShipping", { runId: run.id, confirmed: true });
+          if (!current()) return;
+          await reload(); if (current()) setStatus("発送申請を受け付けました。");
+        })}>発送を申し込む</button>}
+    </div> : rewardIssued ? <Link href="/nanika-gacha">{rewardLabel}を使う</Link>
+      : rankedPsa ? <small>{player.reachedStages.includes(4) ? "第４ステージ到達でこの枠のかけらは失効しました。他枠の寄与は保持されています。"
+        : player.presentReward?.status === "pending" ? "管理者へ報酬の発行状況を確認してください。"
+        : player.result ? "今回は報酬の対象外でした。"
+        : `終了時に共通かけらの多い方から${reward.winnerCount}人に${rewardLabel}。第４ステージでこの枠の分だけ失効します。`}</small>
       : player.psaReserved ? !settling && <small>第４ステージに到達せずに開催を終えると付与されます。</small>
-      : <small>{player.reachedStages.includes(4) ? "第４ステージ到達により、かけら・チケット枠は失効しました。"
-        : player.result || completed || settling ? "PSAチケット枠は未確保です。"
-        : !(run.psaRemaining ?? 0) ? "チケット枠が埋まり、かけらの出現は終了しました。"
-        : `チケット残り ${run.psaRemaining}枠 · 第４ステージで失効`}</small>}
+      : <small>{player.reachedStages.includes(4) ? "第４ステージ到達により、かけら・プレゼント枠は失効しました。"
+        : player.result || completed || settling ? "プレゼント枠は未確保です。"
+        : !(run.psaRemaining ?? 0) ? "プレゼント枠が埋まり、かけらの出現は終了しました。"
+        : `プレゼント残り ${run.psaRemaining}枠 · 第４ステージで失効`}</small>}
   </div>;
   const distributionNotice = run && <p className={styles.notice} aria-live="polite">
     {run.state !== "published" || clock >= run.endsAt ? "この開催のサイコロ配布は終了しました。"
@@ -292,14 +364,17 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       <p>公開範囲：{run.publicFlags.includes("public") ? "全体公開" : run.publicFlags.includes("limited") ? "限定公開" : "対象者限定"}</p>
       <p>参加条件：{run.publicFlags.filter(flag => flag !== "public").map(flag => questFlags[flag]).join(" ／ ") || "どなたでも参加できます"}</p>
       <p className={styles.small}>参加無料。星ポイントを集めるとレベルが上がります。</p>
+      <p>追加報酬：{reward?.winnerCount ? `${rewardLabel}を${rankedPsa ? "アカウント共通のかけら順位の上位" : "有効な予約の"}${reward.winnerCount}人へ` : "この開催は追加報酬なし"}。</p>
+      {!!reward?.winnerCount && <p className={styles.small}>{rankedPsa ? "有効な共通かけら1個以上。第4ステージへ到達した枠の寄与だけが失効し、他枠の分は保持します。同数は固定順、1アカウント1当選資格です。人数不足時は全適格者が対象です。" : "旧開催の先着制と既存の予約・発行を保持します。"}</p>}
+      {run.publicFlags.includes("x_account_match") && <p className={styles.small}>登録済みXアカウントと一致する行数で最大3枠（3行以上は3枠）。同じ行の複数ハンドルは1枠分です。</p>}
       {(run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>限定開催のアーカイブ用ID：{run.id}</p>}
       <details><summary>サイコロの配布と評価</summary>
-        <p>通常サイコロ：{run.rules.distribution.mode === "admin" ? `開催者が配布します。１人最大${run.rules.maxTurns}個。` : run.rules.distribution.mode === "daily"
+        <p>通常サイコロ：各プレイ枠で独立して受け取り・消費します。{run.rules.distribution.mode === "admin" ? `開催者が配布します。１枠最大${run.rules.maxTurns}個。` : run.rules.distribution.mode === "daily"
           ? `開始日分を含め、日本時間${run.rules.distribution.dailyStartHourJst}時の切り替えごとに１個。通算${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "interval"
           ? `開始時に${run.rules.distribution.intervalCount ?? 1}個、以後${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に１個ずつ、合計${run.rules.maxTurns}個を配布します。`}</p>
         {run.rules.distribution.mode === "schedule" && <ol>{run.rules.distribution.releaseAt.map((at, index) => <li key={index}>{formatJstDateTime(new Date(at))}</li>)}</ol>}
         <p>星ポイント{run.rules.levelPoints}ごとにレベルアップ。評価は、進んだマスとレベルで決まります。</p>
-        <p>{quotaMode ? `点数による評価を基準に、アド以上が最低${run.rules.upperSeats ?? 0}人、保証以下が最低${run.rules.lowerSeats ?? 0}人となるよう不足分だけ補います。爆アドはアド以上に含みます。保証が不足した場合は低い点数から変更しますが、爆アドとアド以上の最低人数は守ります。人数不足時はアド以上を優先し、保証の最低人数は小径より優先します。同点は固定順です。`
+        <p>{quotaMode ? `プレイ枠ごとの評価点を基準に、アド以上が最低${run.rules.upperSeats ?? 0}枠、保証以下が最低${run.rules.lowerSeats ?? 0}枠となるよう不足分だけ補います。爆アドはアド以上に含みます。保証が不足した場合は低い点数から変更しますが、爆アドとアド以上の最低数は守ります。枠数不足時はアド以上を優先し、保証の最低数は小径より優先します。同点は固定順です。`
           : `「耐え」は${run.rules.middleMin}点、「アド」は${run.rules.upperMin}点から。`}「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
       </details>
     </details>
@@ -309,15 +384,16 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     {uid && !player && archiveId && <p>この開催回へのあなたの参加記録はありません。</p>}
     {selecting && player && <Link href={`/quest/play/${encodeURIComponent(run.id)}`} prefetch={false} className={styles.playLink}>この開催でゲームを開く</Link>}
     {uid && !player && !archiveId && <><p>{view?.reason ?? "参加条件を満たしています。"}</p>
-      <button type="button" className={styles.primary} disabled={busy || !open || !!view?.reason} onClick={() => void operation(async () => {
+      <button type="button" className={styles.primary} disabled={busy || !open || !!view?.reason} onClick={() => void operation(async current => {
         await questCall("joinQuest", { runId: run.id });
+        if (!current()) return;
         if (selecting) router.push(`/quest/play/${encodeURIComponent(run.id)}`);
-        else { await reload(); setStatus("参加を保存しました。この開催回の続きから遊べます。"); }
+        else { await reload(); if (current()) setStatus("参加を保存しました。この開催回の続きから遊べます。"); }
       })}>参加条件を確認して、この回に参加する</button></>}
     <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>
   </section>;
   return <main className={`${styles.page} ${gameMode ? styles.gamePage : ""}`}>
-    <nav className={styles.nav}>{!gameMode && <Link href="/" prefetch={false}>トップ</Link>}<Link href="/quest" prefetch={false}>開催回を選ぶ</Link><Link href="/quest/guide" prefetch={false}>遊び方</Link><Link href="/quest/ranking" prefetch={false}>ランキング</Link>{!gameMode && <Link href="/quest/archive" prefetch={false}>アーカイブ</Link>}</nav>
+    <nav className={styles.nav}>{!gameMode && <Link href="/" prefetch={false}>トップ</Link>}<Link href="/quest" prefetch={false}>開催回を選ぶ</Link><Link href="/quest/guide" prefetch={false}>遊び方</Link><Link href={`/quest/ranking?slot=${selectedSlotId}`} prefetch={false}>ランキング</Link>{!gameMode && <Link href="/quest/archive" prefetch={false}>アーカイブ</Link>}</nav>
     <h1>{archiveId ? "過去の星務報告書" : rankingOnly ? "星務進捗ランキング" : gameMode ? run?.title ?? "ゆめつきクエスト" : "開催回を選ぶ"}</h1>
     {!gameMode && <p>白い魔女の補佐役になって、星空に浮かぶ４つの舞台へ。開催内容を確認し、参加する回を選んでゲームを開こう。</p>}
     {(!player || rankingOnly || selecting) && <>
@@ -338,7 +414,30 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     {run && <>
       {!gameMode && runInformation}
       {player && !rankingOnly && !selecting && <>
-        <div className={gameMode ? styles.gameLayout : undefined}>
+        <section className={`${slotCount > 1 ? styles.panel : styles.singleSlotSummary} ${styles.slotSummary}`} aria-label="プレイ枠と共通かけら">
+          <h2>プレゼントのかけら 合計{view?.sharedFragments ?? player.psaFragments ?? 0}個</h2>
+          {slotCount > 1 && <div className={styles.slotTabs} role="tablist" aria-label="プレイ枠を選ぶ" onKeyDown={event => {
+            if (allowedSlots < 1 || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const target = event.key === "Home" ? 1 : event.key === "End" ? allowedSlots :
+              (selectedSlotId - 1 + (event.key === "ArrowRight" ? 1 : -1) + allowedSlots) % allowedSlots + 1;
+            switchSlot(target);
+          }}>
+            {questSlots.slice(0, slotCount).map(slot => <button key={slot.id}
+              ref={element => { tabs.current[slot.id - 1] = element; }} id={`${panelId}-slot-${slot.id}`} role="tab" type="button"
+              data-slot={slot.id} aria-selected={selectedSlotId === slot.id} aria-controls={`${panelId}-play`}
+              tabIndex={selectedSlotId === slot.id ? 0 : -1} disabled={busy || !!overlay || !!frames.length || slot.id > allowedSlots}
+              onClick={() => switchSlot(slot.id)}>{slot.id}/{slotCount} {slot.color}の旅</button>)}
+          </div>}
+          <p className={styles.slotCurrent}><strong>現在：{selectedSlotId}枠目（{identity.color}）</strong><span>この枠のかけら{player.psaFragments ?? 0}個</span></p>
+          {view?.reason && <p className={styles.error} role="alert">{view.reason} 進行は保持されています。</p>}
+          {slotCount > 1 && <details className={styles.small}><summary>かけらの内訳・枠のルール</summary>
+            <p>{view?.slots?.map(slot =>
+              `${slot.slotId}枠目（${questSlots.find(item => item.id === slot.slotId)?.color ?? ""}）：${slot.psaFragments}個`).join(" ／ ")}</p>
+            <p>位置・サイコロ・分岐・救済・結果は枠ごと。第4ステージに到達した枠のかけらだけ失効します。</p>
+          </details>}
+        </section>
+        <div className={gameMode ? styles.gameLayout : undefined} id={`${panelId}-play`} role={slotCount > 1 ? "tabpanel" : undefined} aria-labelledby={slotCount > 1 ? `${panelId}-slot-${selectedSlotId}` : undefined}>
           <details className={styles.gradeCard} aria-label="星務評価" open={!gameMode}>
             <summary>星務の詳細</summary>
             <p>{player.result ? "最終グループ" : "現在の星務評価"}</p>
@@ -412,7 +511,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <span>星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}</span>
             </div>
           </section>}
-          <QuestBoard key={`${run.id}:${boardFocus}`} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
+          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
               {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}
@@ -421,7 +520,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             <div className={styles.questOperation} aria-label="星務の操作">
               {pending && !busy && !archiveId && <div className={styles.notice}>
                 <p>前の操作の結果を確認できませんでした。</p>
-                <button type="button" disabled={busy} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
+                <button type="button" disabled={busy || !!view?.reason} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
               </div>}
               {!gameMode && <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
               {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
@@ -454,15 +553,15 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 {(!pending || busy) && <button className={styles.primary} disabled={busy || !!pending || !canRoll} onClick={() => void act("roll")}>星のサイコロを振る</button>}
               </div>}
             <div className={styles.questOperation}>
-              {dicePreview && <QuestDicePreview previews={dicePreview} psaEnabled={!!run.rules.psaLimit && !rankedPsa} />}
-              {!archiveId && !pending && !completed && !settling && !!dueDice && <button disabled={busy || !open} onClick={() => void act("sync")}>サイコロ{dueDice}個を受け取る</button>}
+              {dicePreview && <QuestDicePreview previews={dicePreview} slotId={selectedSlotId} psaEnabled={!!run.rules.psaLimit && !rankedPsa} />}
+              {!archiveId && !pending && !completed && !settling && !!dueDice && <button disabled={busy || !open || !!view?.reason} onClick={() => void act("sync")}>サイコロ{dueDice}個を受け取る</button>}
               {!archiveId && !pending && open && player.pending?.kind === "branch" && <div className={styles.notice}><h3>進む道を選ぶ</h3><p>出目{player.lastDie}の残り{player.pending.steps}歩。同じターンを再開します。</p>
-                <button disabled={busy} onClick={() => void act("bridge")}>星の橋へ（塔を目指す）</button>
-                <button disabled={busy} onClick={() => void act("flower")}>巡る花壇へ（{run.rules.boardVersion === "quest-board-v3" ? "７つの花から星門を引く" : "星を集める"}）</button>
+                <button disabled={busy || !!view?.reason} onClick={() => void act("bridge")}>星の橋へ（塔を目指す）</button>
+                <button disabled={busy || !!view?.reason} onClick={() => void act("flower")}>巡る花壇へ（{run.rules.boardVersion === "quest-board-v3" ? "７つの花から星門を引く" : "星を集める"}）</button>
               </div>}
               {!archiveId && !pending && open && player.pending?.kind === "shortcut" && <div className={styles.notice}><h3>抜け道を使う／見送る</h3>
-                <button disabled={busy} onClick={() => void act("shortcut-use")}>抜け道を使って庭へ進む</button>
-                <button disabled={busy} onClick={() => void act("shortcut-skip")}>今回は見送る</button>
+                <button disabled={busy || !!view?.reason} onClick={() => void act("shortcut-use")}>抜け道を使って庭へ進む</button>
+                <button disabled={busy || !!view?.reason} onClick={() => void act("shortcut-skip")}>今回は見送る</button>
               </div>}
               {!pending && !completed && !settling && open && !player.pending && !canRoll && !dueDice &&
                 <p className={styles.diceWaiting}>{nextRelease ? `次のサイコロは${formatJstDateTime(new Date(nextRelease.at))}（${nextRelease.count}個・日本時間）`
@@ -475,23 +574,24 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
             <p>最終評価が「保証」の場合、「耐え」に引き上げます。{quotaMode && "保証の最低人数を補う場合は、そちらが優先されます。"}</p>
             {run.rules.rescue.enabled ? <>
-              <p>この回の利用条件：{run.rules.rescue.fromTurn}回使用後、評価点{run.rules.rescue.belowScore}未満。救済権利を持つ方が１開催に１回使えます。</p>
+              <p>この回の利用条件：{run.rules.rescue.fromTurn}回使用後、評価点{run.rules.rescue.belowScore}未満。救済権利を持つ枠が１開催に１回使えます。</p>
               <p>救済権利：残り{player.rescueCredits} ／ {player.rescueUsed ? "小径は開通済みです" : "未使用"}</p>
               <p>付与元：{[...(run.rules.rescue.adminEnabled ? ["管理者付与"] : []),
                 ...run.rules.rescue.eventSources.map(source => source === "nibuichi" ? "ニブイチの的中" : "狙い撃ちの勝利")].join("、") || "設定なし"}</p>
               <button disabled={busy || !!pending || !canRescue} onClick={() => void act("rescue")}>救済権利で小径を開く</button>
               {open && run.rules.rescue.eventSources.length > 0 && !player.rescueUsed && <form className={styles.form} onSubmit={event => {
                 event.preventDefault();
-                void operation(async () => {
-                  await questCall("claimQuestEventRescue", { runId: run.id,
+                void operation(async current => {
+                  await questCall("claimQuestEventRescue", { runId: run.id, slotId: selectedSlotId,
                     source: run.rules.rescue.eventSources.includes(eventSource as "nibuichi" | "neraiuchi") ? eventSource : run.rules.rescue.eventSources[0], eventId });
-                  await reload(); setStatus("勝利結果と救済の付与状況を確認しました。");
+                  if (!current()) return;
+                  await reload(); if (current()) setStatus("勝利結果と救済の付与状況を確認しました。");
                 });
               }}>
                 <label>救済対象の企画<select value={run.rules.rescue.eventSources.includes(eventSource as "nibuichi" | "neraiuchi") ? eventSource : run.rules.rescue.eventSources[0]}
                   onChange={event => setEventSource(event.target.value)}>{run.rules.rescue.eventSources.map(source => <option key={source} value={source}>{source === "nibuichi" ? "ニブイチ" : "狙い撃ち"}</option>)}</select></label>
                 <label>ニブイチの対象日（YYYY-MM-DD）／狙い撃ちの企画ID<input required value={eventId} onChange={event => setEventId(event.target.value)} maxLength={128} /></label>
-                <button disabled={busy || !!pending}>勝利結果を確認して救済を受け取る</button>
+                <button disabled={busy || !!pending || !!view?.reason}>勝利結果を確認して救済を受け取る</button>
                 <p className={styles.small}>開催期間中に結果が確定した企画が対象です。</p>
               </form>}
             </> : <p>この開催ではイベント勝利・管理者付与の救済はありません。花壇の救済出口と星渡りの抜け道は盤面のルールとして利用できます。</p>}
@@ -499,14 +599,14 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       </>}
       {gameMode && runInformation}
       {!player && !rankingOnly && !selecting && !gameMode && <QuestBoard player={null} version={run?.rules.boardVersion ?? "quest-board-v3"} />}
-      {uid && !selecting && <QuestRanking key={`${run.id}:${player?.version ?? 0}`} run={run} archive={!!archiveId} compact={gameMode} />}
+      {uid && !selecting && <QuestRanking key={`${run.id}:${selectedSlotId}:${player?.version ?? 0}`} slotId={selectedSlotId} run={run} archive={!!archiveId} compact={gameMode} />}
       {run.summary && <section className={styles.panel}><h2>開催全体の星務報告</h2>
-        <p>全参加者 {run.summary.total}人 ／ {run.rules.maxTurns}回使用 {run.summary.completed}人</p>
-        <div className={styles.report}><table><thead><tr><th>グループ</th><th>全参加者</th><th>{run.rules.maxTurns}回使用者のみ</th></tr></thead><tbody>
+        <p>参加アカウント {run.summary.accounts ?? run.summary.total}人 ／ 全プレイ {run.summary.plays ?? run.summary.total}枠 ／ {run.rules.maxTurns}回使用 {run.summary.completed}枠</p>
+        <div className={styles.report}><table><thead><tr><th>グループ</th><th>全プレイ枠</th><th>{run.rules.maxTurns}回使用枠のみ</th></tr></thead><tbody>
           {rankOrder.map(group => <tr key={group}><th>{questGroups[group]}</th>
-            <td>{run.summary!.groups[group]}人</td><td>{run.summary!.completedGroups[group]}人</td></tr>)}
+            <td>{run.summary!.groups[group]}枠</td><td>{run.summary!.completedGroups[group]}枠</td></tr>)}
         </tbody></table></div>
-        <p>第３舞台到達 {run.summary.stages["3"]}人 ／ 第４舞台到達 {run.summary.stages["4"]}人（途中で戻った方も含む到達実績）</p>
+        <p>第３舞台到達 {run.summary.stages["3"]}枠 ／ 第４舞台到達 {run.summary.stages["4"]}枠（途中で戻った枠も含む到達実績）</p>
       </section>}
     </>}
     {!loading && error && <button disabled={busy} onClick={() => void operation(reload)}>再読み込み</button>}

@@ -19,6 +19,8 @@ import Link from "next/link";
 import PointAuditPanel from "./PointAuditPanel";
 import PointEditor from "@/components/admin/PointEditor";
 import { formatJstDateTime } from "@/app/lib/dateTime";
+import NanikaRightEditor from "@/components/admin/NanikaRightEditor";
+import styles from "@/components/admin/userAdmin.module.css";
 
 const PAGE_SIZE = 50;
 
@@ -221,7 +223,7 @@ export default function UsersPage() {
   };
 
   return (
-    <div style={{ padding: "20px", maxWidth: "700px", margin: "0 auto" }}>
+    <div className={styles.page}>
       <h1>ユーザー一覧</h1>
       <p style={{ color: "#555", lineHeight: 1.6 }}>
         通常表示は1ページあたり50件です。検索は50件ずつ確認し、一致したユーザーがあればそこで停止します。
@@ -232,14 +234,17 @@ export default function UsersPage() {
           event.preventDefault();
           void searchUsers(null, true);
         }}
-        style={{ display: "flex", gap: "8px", marginBottom: "15px" }}
+        style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "15px" }}
       >
+        <label htmlFor="user-search" className={styles.muted}>ユーザー検索</label>
         <input
+          id="user-search"
           type="text"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="メール・名前・ニックネーム・Xアカウントを検索"
           style={{
+            minHeight: 44,
             flex: 1,
             minWidth: 0,
             padding: "10px",
@@ -280,10 +285,10 @@ export default function UsersPage() {
         </select>
       </div>
 
-      {loading && <p>読み込み中…</p>}
-      {loadError && <p style={{ color: "#dc2626" }}>{loadError}</p>}
+      {loading && <p role="status">読み込み中…</p>}
+      {loadError && <p role="alert" className={styles.error}>{loadError}</p>}
       {!loading && !loadError && isSearching && (
-        <div
+        <div className={styles.card}
           style={{
             padding: "10px 12px",
             marginBottom: "12px",
@@ -442,7 +447,7 @@ function UserCard({
           <dl
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
               gap: "8px 16px",
               margin: "12px 0 0",
               fontSize: "0.9rem",
@@ -460,6 +465,11 @@ function UserCard({
             <UserDetail label="UID" value={user.id} fullWidth />
           </dl>
 
+          <NanikaRightEditor uid={user.id} nickname={user.displayName || user.name || "名称未登録"} xAccount={user.xAccount} />
+          <section className={styles.card}><h2>ポイント残高・編集</h2>
+          <p>現在の残高：{user.points ?? 0} pt</p>
+          <PointEditor uid={user.id} currentPoints={user.points ?? 0} onSaved={onPointsSaved} />
+          </section>
           <PointAuditPanel
             uid={user.id}
             currentPoints={user.points ?? 0}
@@ -478,9 +488,8 @@ function UserCard({
                 Xアカウントを編集
               </button>
             )}
-            <PointEditor uid={user.id} currentPoints={user.points ?? 0} onSaved={onPointsSaved} />
             <Link href={`/admin/users/${user.id}`} style={{ ...buttonStyle("#2563eb"), textDecoration: "none" }}>
-              履歴を見る
+              ユーザー管理・履歴を見る
             </Link>
             <Link
               href={`/admin/users/${user.id}/orica`}
@@ -488,10 +497,10 @@ function UserCard({
             >
               所有オリカを確認
             </Link>
-            <button onClick={() => void onDelete(user.id)} style={buttonStyle("#dc2626")}>
-              削除
-            </button>
           </div>
+          <section className={styles.card}><h2>ユーザーの削除</h2>
+            <button className={styles.danger} onClick={() => void onDelete(user.id)}>削除</button>
+          </section>
         </>
       )}
     </div>
@@ -523,6 +532,7 @@ function formatDate(value: UserRecord["createdAt"]) {
 
 function buttonStyle(background: string) {
   return {
+    minHeight: 44,
     padding: "6px 10px",
     color: "white",
     background,

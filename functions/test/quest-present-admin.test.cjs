@@ -1,0 +1,595 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Runs compiled callables against an isolated transactional fixture. */
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+const { rules } = require("./quest-fixtures.cjs");
+let data = new Map(), chain = Promise.resolve(), serial = 0, retry = false;
+class Timestamp {
+  constructor(seconds, nanoseconds = 0) { Object.assign(this, { seconds, nanoseconds }); }
+  static now() { return new Timestamp(1800000000); }
+  toMillis() { return this.seconds * 1000 + this.nanoseconds / 1000000; }
+}
+const copy = v => v instanceof Timestamp ? new Timestamp(v.seconds, v.nanoseconds) :
+  Array.isArray(v) ? v.map(copy) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, copy(x)])) : v;
+class Ref {
+  constructor(path) { this.path = path; this.id = path.split("/").at(-1);
+    this.parent = new Query(path.split("/").slice(0, -1).join("/")); }
+  collection(name) { return new Query(`${this.path}/${name}`); }
+  async get() { return new Snap(this); }
+  async update(v) { data.set(this.path, { ...data.get(this.path), ...copy(v) }); }
+}
+class Snap {
+  constructor(ref) { this.ref = ref; this.id = ref.id; this.value = copy(data.get(ref.path)); this.exists = this.value !== undefined; }
+  get(key) { return this.value?.[key]; }
+  data() { return copy(this.value); }
+}
+class Query {
+  constructor(path, orders = [], maximum = Infinity, after = [], filters = []) {
+    Object.assign(this, { path, orders, maximum, after, filters }); this.id = path.split("/").at(-1);
+    this.parent = path.includes("/") ? new Ref(path.split("/").slice(0, -1).join("/")) : null; }
+  doc(id = `auto-${++serial}`) { return new Ref(`${this.path}/${id}`); }
+  orderBy(key, direction = "asc") { return new Query(this.path, [...this.orders, [key, direction]], this.maximum, this.after, this.filters); }
+  limit(n) { return new Query(this.path, this.orders, n, this.after, this.filters); }
+  startAfter(...after) { return new Query(this.path, this.orders, this.maximum,
+    after[0] instanceof Snap ? this.orders.map(([key]) => key === "__name__" ? after[0].id : after[0].get(key)) : after, this.filters); }
+  where(key, op, value) { return new Query(this.path, this.orders, this.maximum, this.after, [...this.filters, [key, op, value]]); }
+  count() { return { get: async () => this.getCount() }; }
+  async getCount() { const page = await this.get(); return { data: () => ({ count: page.size }) }; }
+  async get() {
+    const scalar = v => v instanceof Timestamp ? v.toMillis() : v;
+    const value = (s, key) => scalar(key === "__name__" ? s.id : s.get(key));
+    const compare = (s, values) => {
+      for (const [i, [key, direction]] of this.orders.entries()) {
+        const a = value(s, key), b = scalar(values[i]);
+        if (a !== b) return (a < b ? -1 : 1) * (direction === "desc" ? -1 : 1);
+      }
+      return 0;
+    };
+    const docs = [...data.keys()].filter(p => p.startsWith(this.path + "/") && !p.slice(this.path.length + 1).includes("/"))
+      .map(p => new Snap(new Ref(p))).filter(s => this.filters.every(([key, op, v]) => {
+        const a = scalar(s.get(key)), b = scalar(v);
+        return op === "==" ? a === b : op === ">" ? a > b : op === ">=" ? a >= b :
+          op === "<" ? a < b : op === "in" ? v.includes(a) : op === "array-contains" ? a?.includes(b) : false;
+      }))
+      .sort((a, b) => compare(a, this.orders.map(([key]) => value(b, key))))
+      .filter(s => !this.after.length || compare(s, this.after) > 0).slice(0, this.maximum);
+    return { docs, size: docs.length, empty: !docs.length };
+  }
+}
+class Tx {
+  constructor() { this.writes = []; }
+  async get(ref) { assert.equal(this.writes.length, 0, "All transaction reads must precede writes"); return ref.get(); }
+  create(ref, v) { this.writes.push(["create", ref, v]); }
+  update(ref, v) { this.writes.push(["update", ref, v]); }
+  set(ref, v, options) { this.writes.push([options?.merge ? "update" : "set", ref, v]); }
+  delete(ref) { this.writes.push(["delete", ref]); }
+  commit() {
+    assert.ok(this.writes.length <= 500);
+    const next = new Map(data);
+    for (const [op, ref, v] of this.writes) {
+      if (op === "create") assert.ok(!next.has(ref.path), `Duplicate create: ${ref.path}`);
+      if (op === "delete") { next.delete(ref.path); continue; }
+      next.set(ref.path, { ...(op === "update" ? copy(next.get(ref.path) ?? {}) : {}), ...copy(v) });
+    }
+    data = next;
+  }
+}
+const db = {
+  doc: p => new Ref(p), collection: p => new Query(p), getAll: (...refs) => Promise.all(refs.map(r => r.get())),
+  runTransaction(fn) {
+    const next = chain.then(async () => {
+      if (retry) { retry = false; await fn(new Tx()); }
+      const tx = new Tx(), result = await fn(tx); tx.commit(); return result;
+    });
+    chain = next.catch(() => {}); return next;
+  },
+  async recursiveDelete(ref) { for (const p of data.keys()) if (p === ref.path || p.startsWith(ref.path + "/")) data.delete(p); },
+};
+class HttpsError extends Error { constructor(code, message) { super(message); this.code = code; } }
+const builder = { runWith() { return this; }, https: { onCall: run => ({ run }) },
+  pubsub: { schedule: () => ({ timeZone: () => ({ onRun: run => ({ run }) }) }) } };
+const original = Module._load;
+Module._load = function(name, ...args) {
+  if (name === "node:crypto") return { ...original.call(this, name, ...args), randomInt: () => 1 };
+  if (name === "firebase-admin") return { apps: [{}], firestore: Object.assign(() => db, { Timestamp }) };
+  if (name === "firebase-admin/firestore") return { getFirestore: () => db, Timestamp, FieldPath: { documentId: () => "__name__" },
+    FieldValue: { delete: () => null } };
+  if (name === "firebase-functions/v1") return { https: { HttpsError }, region: () => builder };
+  return original.call(this, name, ...args);
+};
+const quest = require("../lib/quest"), operations = require("../lib/adminOperations");
+Module._load = original;
+const { initialQuestState } = require("../lib/quest/engine");
+const { validateQuestDraft } = require("../lib/quest/config");
+const call = (api, name, request, uid = "admin") => api[name].run(request, { auth: { uid } });
+const runRef = "questRuns/run";
+function fixture(benefit, count, players) {
+  data = new Map(); retry = false;
+  data.set("admins/admin", {});
+  data.set(runRef, { title: "Fixture", rules: { ...rules, psaLimit: count, psaRanking: true,
+    presentReward: { winnerCount: count, selection: "fragment_rank", ...(benefit ? { benefit } : {}) } },
+    state: "published", endsAt: 1, startsAt: 0, publicFlags: ["public"], version: 1 });
+  for (const [uid, fragments, stages = [1], issued = false] of players) {
+    data.set(`users/${uid}`, { points: 100, displayName: uid, xAccount: `@${uid}` });
+    data.set(`${runRef}/players/${uid}`, { ...initialQuestState(), publicId: uid, displayName: uid, psaFragments: fragments,
+      reachedStages: stages, psaTicketIssued: issued, normalGranted: 14, result: null });
+  }
+}
+async function finalize() {
+  for (let i = 0; i < 80; i++) {
+    if ((await call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true })).complete) return;
+  }
+  throw Error("Settlement did not finish");
+}
+test("new reward branches validate, normalize once and reject conflicting or extraneous inputs", () => {
+  const draft = { title: "Fixture", description: "", thumbnail: "/quest/image.jpg", startsAt: 1, endsAt: 1000,
+    publicFlags: ["public"], xAccountList: [], accessCode: "", rules: { ...rules } };
+  const presentReward = { winnerCount: 2, selection: "fragment_rank", benefit: { kind: "nanika_right", tier: "universe" } };
+  assert.equal(validateQuestDraft({ ...draft, rules: { ...rules, presentReward } }).rules.psaLimit, 2);
+  for (const bad of [
+    { ...presentReward, winnerCount: -1 }, { ...presentReward, winnerCount: 1.1 },
+    { ...presentReward, benefit: { kind: "nanika_right", tier: "bad" } },
+    { ...presentReward, benefit: { kind: "nanika_right", tier: "star", name: "extraneous" } },
+    { ...presentReward, benefit: { kind: "shipping", name: "" } },
+    { ...presentReward, benefit: { kind: "shipping", name: "Valid", tier: "psa" } },
+    { ...presentReward, benefit: { kind: "shipping", name: "Valid", image: "//unsafe.test/image" } },
+  ]) assert.throws(() => validateQuestDraft({ ...draft, rules: { ...rules, presentReward: bad } }));
+  assert.throws(() => validateQuestDraft({ ...draft, rules: { ...rules, psaLimit: 1, presentReward } }));
+});
+function openFixture(rows = ["@a", "@a", "@a"]) {
+  fixture({ kind: "shipping", name: "Shared gift" }, 1, []);
+  Object.assign(data.get(runRef), { startsAt: Date.now() - 10000, endsAt: Date.now() + 100000,
+    xAccountList: rows, publicFlags: ["public", "x_account_match"], adminReleased: 14 });
+  data.set("questConfig/current", { runId: "run" });
+  data.set("users/a", { points: 100, displayName: "Alice", xAccount: "@A" });
+}
+const playPath = slot => `${runRef}/players/a/plays/${slot}`;
+function seedPlay(slot, patch) { Object.assign(data.get(playPath(slot)), patch); }
+async function act(slot, requestId, action = "roll") {
+  const version = data.get(playPath(slot)).version;
+  return call(quest, "actQuest", { runId: "run", slotId: slot, version, requestId, action }, "a");
+}
+test("slot authorization counts matching rows, retains duplicates, and validates numeric slots server-side", async () => {
+  for (let count = 0; count <= 4; count++) {
+    openFixture(Array(count).fill("＠a @A annotation"));
+    const view = await call(quest, "getQuest", {}, "a");
+    assert.equal(view.allowedSlots, Math.min(3, count));
+    if (count) {
+      const joined = await call(quest, "joinQuest", { runId: "run" }, "a");
+      assert.equal(joined.slots.length, Math.min(3, count));
+      assert.equal(joined.slotId, 1);
+    } else await assert.rejects(call(quest, "joinQuest", { runId: "run" }, "a"));
+  }
+  openFixture(["@abc", "@a"]);
+  assert.equal((await call(quest, "getQuest", {}, "a")).allowedSlots, 1);
+  data.get(runRef).publicFlags = ["public"];
+  assert.equal((await call(quest, "getQuest", {}, "a")).allowedSlots, 1);
+  for (const slotId of ["1", 0, 4, 1.5, null]) {
+    await assert.rejects(call(quest, "joinQuest", { runId: "run", slotId }, "a"), e => e.code === "invalid-argument");
+  }
+  openFixture(["@a", "@a"]);
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await assert.rejects(call(quest, "actQuest", { runId: "run", slotId: 3, requestId: "bad", version: 0, action: "sync" }, "a"),
+    e => e.code === "permission-denied");
+});
+test("same tile yields once per slot; parallel pickups serialize and receipt replay returns current shared total", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  for (const slot of [1, 2, 3]) seedPlay(slot, { tileId: "s1-01" });
+  retry = true;
+  await Promise.all([act(1, "pickup"), act(2, "pickup"), act(3, "pickup")]);
+  let view = await call(quest, "getQuest", { slotId: 2 }, "a");
+  assert.equal(view.sharedFragments, 3);
+  assert.deepEqual(view.slots.map(s => s.psaFragments), [1, 1, 1]);
+  assert.equal(view.player.psaFragments, 1);
+  assert.equal(new Set([1, 2, 3].map(slot => data.get(playPath(slot)).publicPlayId)).size, 3);
+  const replay = await call(quest, "actQuest", { runId: "run", slotId: 1, version: 0, requestId: "pickup", action: "roll" }, "a");
+  assert.equal(replay.replay, true); assert.equal(replay.sharedFragments, 3); assert.equal(replay.fragmentVersion, 3);
+  seedPlay(1, { tileId: "s1-01" }); await act(1, "revisit");
+  view = await call(quest, "getQuest", {}, "a"); assert.equal(view.sharedFragments, 3);
+  await assert.rejects(call(quest, "actQuest", { runId: "run", slotId: 2, version: 0, requestId: "pickup", action: "bridge" }, "a"),
+    e => e.code === "already-exists");
+});
+test("one-slot repeated pickup stays at one shared fragment and leaves other plays unchanged", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  const others = [2, 3].map(slot => copy(data.get(playPath(slot))));
+  seedPlay(1, { tileId: "s1-01" }); await act(1, "first");
+  seedPlay(1, { tileId: "s1-01" }); const repeated = await act(1, "again");
+  assert.equal(repeated.sharedFragments, 1); assert.equal(repeated.player.psaFragments, 1);
+  assert.deepEqual([2, 3].map(slot => data.get(playPath(slot))), others);
+});
+test("stage four invalidates only arriving contribution, including concurrent pickup, retries and all-slot losses", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  for (const [slot, count] of [[1, 2], [2, 3], [3, 1]]) seedPlay(slot, { psaFragments: count, tileId: "s1-01" });
+  seedPlay(2, { tileId: "s3-20", reachedStages: [1, 2, 3] });
+  await act(2, "only-loss");
+  const partial = await call(quest, "getQuest", {}, "a");
+  assert.deepEqual(partial.slots.map(s => s.psaFragments), [2, 0, 1]); assert.equal(partial.sharedFragments, 3);
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  for (const [slot, count] of [[1, 2], [2, 3], [3, 1]]) seedPlay(slot, { psaFragments: count, tileId: "s1-01" });
+  seedPlay(2, { tileId: "s3-20", reachedStages: [1, 2, 3] });
+  await Promise.all([act(2, "loss"), act(1, "gain")]);
+  let view = await call(quest, "getQuest", {}, "a");
+  assert.deepEqual(view.slots.map(s => s.psaFragments), [3, 0, 1]); assert.equal(view.sharedFragments, 4);
+  const replay = await call(quest, "actQuest", { runId: "run", slotId: 2, version: 0, action: "roll", requestId: "loss" }, "a");
+  assert.equal(replay.sharedFragments, 4);
+  seedPlay(2, { tileId: "s1-01" }); await act(2, "return"); assert.equal(data.get(playPath(2)).psaFragments, 0);
+  for (const slot of [1, 3]) seedPlay(slot, { tileId: "s3-20", reachedStages: [1, 2, 3] });
+  await Promise.all([act(1, "loss1"), act(3, "loss3")]);
+  view = await call(quest, "getQuest", {}, "a"); assert.equal(view.sharedFragments, 0);
+});
+test("stage four clears saved local contributions even when no new fragment rewards are enabled", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  for (const [slot, count] of [[1, 2], [2, 3], [3, 1]]) seedPlay(slot, { psaFragments: count });
+  seedPlay(2, { tileId: "s3-20", reachedStages: [1, 2, 3] });
+  data.get(runRef).rules.psaLimit = 0;
+  const loss = await act(2, "disabled-reward-loss");
+  assert.equal(loss.sharedFragments, 3); assert.equal(loss.player.psaFragments, 0);
+  assert.deepEqual(loss.slots.map(slot => slot.psaFragments), [2, 0, 1]);
+});
+test("legacy migration preserves progress, requests and account rewards and adds fresh slots idempotently", async () => {
+  openFixture(["@a"]);
+  const legacy = { ...initialQuestState(), tileId: "s2-05", version: 7, used: 4, psaFragments: 4,
+    psaCollectedTiles: ["s1-02"], publicId: "opaque-old", displayName: "Alice", normalGranted: 5,
+    rescueGranted: 1, result: null, presentReward: { benefit: { kind: "shipping", name: "Gift" }, status: "claimed" },
+    eligibility: ["public"], eligibleAt: 1 };
+  data.set(`${runRef}/players/a`, legacy);
+  const fingerprint = require("node:crypto").createHash("sha256").update(JSON.stringify(["roll", 6])).digest("hex");
+  data.set(`${runRef}/players/a/actions/old`, { fingerprint, player: legacy });
+  Object.assign(data.get(runRef), { xAccountList: ["@a", "@a", "@a"], version: 8 });
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  const replay = await call(quest, "actQuest", { runId: "run", requestId: "old", version: 6, action: "roll" }, "a");
+  assert.equal(replay.replay, true); assert.equal(replay.sharedFragments, 4);
+  assert.deepEqual(replay.slots.map(s => s.psaFragments), [4, 0, 0]);
+  assert.equal(replay.player.version, 7); assert.equal(replay.player.publicId, "opaque-old");
+  assert.equal(replay.player.presentReward.status, "claimed");
+  assert.equal(data.get(playPath(2)).used, 0);
+  assert.equal(data.get(`${runRef}/players/a`).eligibilityVersion, 8);
+  data.get(runRef).version = 9; await call(quest, "getQuest", {}, "a");
+  assert.equal(data.get(`${runRef}/players/a`).eligibilityVersion, 8);
+});
+test("qualification reduction preserves contributions and frozen authorization but rejects actions and all grants", async () => {
+  openFixture(["@a"]); await call(quest, "joinQuest", { runId: "run" }, "a");
+  data.get(runRef).xAccountList = ["@a", "@a", "@a"];
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  seedPlay(2, { psaFragments: 3 });
+  data.get(runRef).xAccountList = ["@a"];
+  let view = await call(quest, "getQuest", { slotId: 2 }, "a");
+  assert.equal(view.allowedSlots, 1); assert.equal(view.slots.length, 3); assert.ok(view.reason);
+  assert.equal(view.player.psaFragments, 3); assert.equal(view.sharedFragments, 3);
+  assert.equal(data.get(`${runRef}/players/a`).initialAllowedSlots, 1);
+  await assert.rejects(act(2, "blocked"), e => e.code === "permission-denied");
+  await assert.rejects(call(quest, "grantQuest", { runId: "run", uid: "a", slotId: 2, kind: "rescue", count: 1,
+    reason: "Fixture", grantId: "blocked" }), e => e.code === "permission-denied");
+  await assert.rejects(call(quest, "claimQuestEventRescue", { runId: "run", slotId: 2, source: "neraiuchi", eventId: "event" }, "a"),
+    e => e.code === "permission-denied");
+  data.get("users/a").xAccount = "@other";
+  view = await call(quest, "getQuest", { slotId: 2 }, "a");
+  assert.equal(view.allowedSlots, 0); assert.equal(view.sharedFragments, 3); assert.ok(view.reason);
+  await finalize();
+  assert.equal(data.get(runRef).summary.total, 3);
+  assert.equal(data.get(runRef).summary.accounts, 1);
+  assert.equal(data.get(`${runRef}/players/a`).sharedFragments, 3);
+  assert.ok([1, 2, 3].every(slot => data.get(playPath(slot)).result));
+  assert.equal(data.get(`${runRef}/rewards/a`).status, "issued");
+});
+test("bulk schedules, normal/rescue grants and event receipts are independent per play with old slot-one compatibility", async () => {
+  openFixture(); data.get(runRef).adminReleased = 2;
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await Promise.all([act(1, "sync", "sync"), act(2, "sync", "sync"), act(3, "sync", "sync")]);
+  assert.deepEqual([1, 2, 3].map(slot => data.get(playPath(slot)).normalGranted), [2, 2, 2]);
+  seedPlay(1, { tileId: "s1-01" }); await act(1, "roll");
+  assert.equal(data.get(playPath(2)).used, 0);
+  seedPlay(1, { pending: { kind: "branch", steps: 2 }, tileId: "s1-15" });
+  seedPlay(2, { tileId: "s1-01" }); await act(2, "roll");
+  assert.deepEqual((await call(quest, "getQuest", {}, "a")).player.pending, { kind: "branch", steps: 2 });
+  const grant = { runId: "run", uid: "a", kind: "normal", count: 1, reason: "Fixture", grantId: "normal", slotId: 2 };
+  await call(quest, "grantQuest", grant); await call(quest, "grantQuest", grant);
+  assert.equal(data.get(playPath(2)).normalGranted, 3); assert.equal(data.get(playPath(1)).normalGranted, 2);
+  const now = Date.now();
+  data.set("neraiuchiEvents/event", { state: "closed", closedAt: new Timestamp(Math.floor(now / 1000)),
+    endsAt: new Timestamp(Math.floor(now / 1000)) });
+  data.set("neraiuchiEvents/event/entries/a", { isWinner: true });
+  const oldId = require("node:crypto").createHash("sha256").update("neraiuchi:event:a").digest("hex");
+  data.set(`${runRef}/grants/${oldId}`, { uid: "a", kind: "rescue" });
+  assert.equal((await call(quest, "claimQuestEventRescue", { runId: "run", source: "neraiuchi", eventId: "event" }, "a")).granted, false);
+  for (const slotId of [2, 3]) {
+    const request = { runId: "run", slotId, source: "neraiuchi", eventId: "event" };
+    assert.equal((await call(quest, "claimQuestEventRescue", request, "a")).granted, true);
+    assert.equal((await call(quest, "claimQuestEventRescue", request, "a")).granted, false);
+  }
+  assert.deepEqual([1, 2, 3].map(slot => data.get(playPath(slot)).rescueGranted), [0, 1, 1]);
+  seedPlay(2, { used: 12, score: 0 });
+  await act(2, "consume-rescue", "rescue");
+  assert.equal(data.get(playPath(2)).rescueCredits, 0);
+  assert.equal(data.get(playPath(2)).rescueUsed, true);
+  assert.equal(data.get(playPath(3)).rescueCredits, 1);
+  assert.equal(data.get(playPath(3)).rescueUsed, false);
+  const oldGrant = { runId: "run", uid: "a", kind: "rescue", count: 1, reason: "Old", grantId: "old-admin" };
+  data.set(`${runRef}/grants/admin_old-admin`, { fingerprint: require("node:crypto").createHash("sha256")
+    .update(JSON.stringify(["a", "rescue", 1, "Old"])).digest("hex") });
+  assert.equal((await call(quest, "grantQuest", oldGrant)).granted, false);
+});
+test("progress and minimum quotas are play-level, fragments/reward/shipping are once per account even if slot one reaches stage four", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  seedPlay(1, { reachedStages: [1, 4], tileId: "s4-00", psaFragments: 0 });
+  seedPlay(2, { psaFragments: 3 }); seedPlay(3, { psaFragments: 1 });
+  await call(quest, "getQuest", {}, "a");
+  const fragments = await call(quest, "listQuestProgress", { runId: "run", kind: "fragments" }, "a");
+  assert.equal(fragments.items.length, 1); assert.equal(fragments.items[0].sharedFragments, 4);
+  assert.equal(fragments.items[0].id, data.get(`${runRef}/players/a`).publicId);
+  const progress = await call(quest, "listQuestProgress", { runId: "run", slotId: 3 }, "a");
+  assert.equal(progress.items.length, 3); assert.equal(progress.own.slotId, 3);
+  assert.ok(progress.items.every(row => !("uid" in row) && /[123]枠目/.test(row.displayName)));
+  data.get(runRef).rules.upperSeats = 2;
+  await finalize(); await finalize();
+  const summary = data.get(runRef).summary;
+  assert.equal(summary.total, 3); assert.equal(summary.accounts, 1); assert.equal(summary.plays, 3);
+  assert.equal(summary.groups.upper, 2);
+  assert.equal([...data.keys()].filter(p => p.startsWith(`${runRef}/rewards/`)).length, 1);
+  assert.ok([1, 2, 3].every(slot => data.get(playPath(slot)).result));
+  const claims = await Promise.all([1, 2].map(() => call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true }, "a")));
+  assert.equal(claims[0].requestId, claims[1].requestId);
+  for (const slotId of [1, 2, 3]) {
+    const view = await call(quest, "getQuest", { runId: "run", archive: true, slotId }, "a");
+    assert.equal(view.player.presentReward.status, "claimed"); assert.equal(view.reason, null);
+    assert.equal(view.sharedFragments, 4);
+  }
+  assert.equal(data.get("users/a").points, 100);
+});
+test("over 100 mixed migrated accounts prepare before play selection and preserve result/reward pagination", async () => {
+  fixture({ kind: "nanika_right", tier: "star" }, 101,
+    Array.from({ length: 121 }, (_, i) => [`u${String(i).padStart(3, "0")}`, 2]));
+  const root = data.get(runRef); root.rules.upperSeats = 10;
+  for (let i = 0; i < 15; i++) {
+    const uid = `u${String(i).padStart(3, "0")}`, account = data.get(`${runRef}/players/${uid}`);
+    Object.assign(account, { schemaVersion: 2, allowedSlots: 3, sharedFragments: 2, fragmentVersion: 0 });
+    for (const slotId of [1, 2, 3]) data.set(`${runRef}/players/${uid}/plays/${slotId}`, {
+      ...account, schemaVersion: undefined, slotId, publicPlayId: slotId === 1 ? uid : `opaque-${uid}-${slotId}`,
+      psaFragments: slotId === 1 ? 2 : 0 });
+  }
+  retry = true; await Promise.all([finalize(), finalize()]);
+  assert.equal(data.get(runRef).summary.total, 151); assert.equal(data.get(runRef).summary.accounts, 121);
+  assert.equal(data.get(runRef).summary.groups.upper, 10);
+  assert.equal([...data.keys()].filter(p => p.startsWith(`${runRef}/settlementPlays/`)).length, 151);
+  assert.equal([...data.keys()].filter(p => p.startsWith(`${runRef}/rewards/`)).length, 101);
+  const receipts = [...data.entries()].filter(([p]) => p.startsWith(`${runRef}/rewards/`));
+  assert.equal(new Set(receipts.map(([, receipt]) => receipt.uid)).size, 101);
+  assert.ok(receipts.every(([path, receipt]) => path === `${runRef}/rewards/${receipt.uid}`));
+  assert.ok([...data.values()].filter(v => v.result?.group === "upper").length >= 10);
+  assert.ok([...data.entries()].filter(([p]) => p.startsWith("nanikaGachaRights/")).every(([, v]) => v.star === 1));
+});
+test("old settled/archived results are not re-finalized; old score selection and account result cursors survive migration and deletion is recursive", async () => {
+  fixture({ kind: "shipping", name: "Gift" }, 1, [["a", 2], ["b", 2], ["c", 1]]);
+  data.get(runRef).state = "settling";
+  data.get(runRef).selection = { phase: "psa", count: 1, cursor: { value: 2, id: "c" } };
+  data.get(`${runRef}/players/c`).psaRankWinner = true;
+  // Saved results and private selection cursors retain their account-based ordering.
+  data.get(runRef).selection = { phase: "results", count: 0 };
+  data.get(runRef).cursor = "a";
+  data.get(runRef).summary = { total: 1, groups: { top: 0, upper: 0, middle: 0, lower: 1 },
+    completed: 1, completedGroups: { top: 0, upper: 0, middle: 0, lower: 1 }, stages: { "1": 1, "2": 0, "3": 0, "4": 0 } };
+  data.get(`${runRef}/players/a`).result = { group: "lower" };
+  await finalize();
+  assert.equal(data.get(runRef).summary.total, 3);
+  assert.equal(data.get(runRef).summary.accounts, 3);
+  assert.equal(data.get(runRef).summary.plays, 3);
+  assert.deepEqual(data.get(`${runRef}/players/a`).result, { group: "lower" });
+  const before = JSON.stringify([...data]);
+  await finalize(); assert.equal(JSON.stringify([...data]), before);
+  const archive = await call(quest, "getQuest", { runId: "run", archive: true }, "a");
+  assert.equal(archive.player.slotId, 1); assert.equal(archive.player.result.group, "lower");
+  fixture(undefined, 0, [["a", 1]]);
+  Object.assign(data.get(runRef), { state: "settling", rules: { ...data.get(runRef).rules, upperSeats: 1 },
+    selection: { phase: "upper", count: 0, totals: { upper: 0, lower: 1 }, cursor: { value: 0, id: "a" } } });
+  data.get(`${runRef}/players/a`).publicId = "opaque-a";
+  await call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true });
+  assert.equal(data.get(runRef).selection.cursor.id, "a");
+  await finalize();
+  data.set("questConfig/current", { runId: "run" });
+  await call(quest, "adminDeleteQuest", { runId: "run", version: 1, title: "Fixture", confirmed: true });
+  assert.ok(![...data.keys()].some(p => p.startsWith(runRef)));
+  assert.ok(!data.has("questConfig/current"));
+  const deleted = await call(quest, "adminDeleteQuest", { runId: "run", version: 1, title: "Fixture", confirmed: true });
+  assert.equal(deleted.replay, true);
+});
+test("initial non-X conditions stay frozen for existing participants; old archives read without any migration writes", async () => {
+  openFixture(["@a"]);
+  Object.assign(data.get(runRef), { publicFlags: ["public", "subscriber"] });
+  data.get("users/a").subscriber = true;
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  data.get("users/a").subscriber = false;
+  const view = await call(quest, "getQuest", {}, "a");
+  assert.equal(view.reason, null); assert.equal(view.allowedSlots, 1);
+  await act(1, "sync", "sync");
+  fixture(undefined, 0, [["a", 4]]);
+  data.get(runRef).state = "archived";
+  data.get(`${runRef}/players/a`).result = { group: "middle" };
+  const before = JSON.stringify([...data]);
+  const archive = await call(quest, "getQuest", { runId: "run", archive: true }, "a");
+  assert.equal(archive.player.psaFragments, 4); assert.equal(archive.slots.length, 1);
+  assert.equal(archive.player.result.group, "middle"); assert.equal(JSON.stringify([...data]), before);
+  await finalize(); assert.equal(JSON.stringify([...data]), before);
+});
+test("old >100 score-selection cursor retains legacy tie ordering even with opaque public IDs", async () => {
+  fixture(undefined, 0, Array.from({ length: 121 }, (_, i) => [`u${String(i).padStart(3, "0")}`, 0]));
+  const root = data.get(runRef);
+  Object.assign(root, { state: "settling", rules: { ...root.rules, upperSeats: 101 },
+    selection: { phase: "upper", count: 0, totals: { upper: 100, lower: 0 }, cursor: { value: 0, id: "u021" } } });
+  for (let i = 0; i < 121; i++) {
+    const account = data.get(`${runRef}/players/u${String(i).padStart(3, "0")}`);
+    account.publicId = `opaque-${String(121 - i).padStart(3, "0")}`;
+    if (i > 20) account.quotaGroup = "upper";
+  }
+  retry = true; await finalize();
+  assert.equal(data.get(runRef).summary.groups.upper, 101);
+  assert.equal(data.get(runRef).summary.total, 121);
+  assert.equal(data.get(`${runRef}/players/u020/plays/1`).result.group, "upper");
+  assert.notEqual(data.get(`${runRef}/players/u000/plays/1`).result.group, "upper");
+});
+test("legacy five-fragment reservations remain account-unique and another surviving slot can receive the old reward", async () => {
+  openFixture(); delete data.get(runRef).rules.presentReward;
+  Object.assign(data.get(runRef), { psaReservedCount: 1 });
+  Object.assign(data.get(runRef).rules, { psaRanking: false, psaLimit: 2 });
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  seedPlay(1, { psaReserved: true, tileId: "s3-20", reachedStages: [1, 2, 3] });
+  seedPlay(2, { psaFragments: 4, tileId: "s1-01" });
+  await act(2, "cannot-reserve-twice"); assert.equal(data.get(playPath(2)).psaFragments, 4);
+  assert.equal(data.get(runRef).psaReservedCount, 1);
+  await act(1, "revoke"); assert.equal(data.get(`${runRef}/players/a`).psaReserved, false);
+  seedPlay(2, { tileId: "s1-01" }); await act(2, "new-reservation");
+  assert.equal(data.get(`${runRef}/players/a`).psaReserved, true); assert.equal(data.get(playPath(2)).psaFragments, 0);
+  await finalize(); await finalize();
+  assert.equal(data.get("nanikaGachaRights/a").psa, 1);
+  assert.equal([...data.keys()].filter(p => p.startsWith(`${runRef}/rewards/`)).length, 1);
+});
+test("old pending action executes on migrated slot one without resetting a branch or disturbing another slot", async () => {
+  openFixture();
+  const legacy = { ...initialQuestState(), tileId: "s3-05", version: 7, used: 4, psaFragments: 2,
+    pending: { kind: "branch", steps: 2 }, publicId: "old-pending", displayName: "Alice",
+    normalGranted: 5, rescueGranted: 0, result: null, eligibleAt: 1, eligibility: ["public"] };
+  data.set(`${runRef}/players/a`, legacy);
+  await call(quest, "getQuest", { slotId: 2 }, "a");
+  seedPlay(2, { tileId: "s1-01" }); await act(2, "other-slot");
+  const waiting = await call(quest, "getQuest", {}, "a");
+  assert.deepEqual(waiting.player.pending, { kind: "branch", steps: 2 });
+  const other = [2, 3].map(slot => copy(data.get(playPath(slot))));
+  const request = { runId: "run", requestId: "old-unconfirmed-choice", version: 7, action: "bridge" };
+  const first = await call(quest, "actQuest", request, "a");
+  assert.equal(first.player.version, 8); assert.equal(first.player.pending, null);
+  assert.equal(first.player.branch, "bridge"); assert.equal(first.player.used, 4);
+  assert.equal(first.sharedFragments, 3); assert.deepEqual([2, 3].map(slot => data.get(playPath(slot))), other);
+  const replay = await call(quest, "actQuest", request, "a");
+  assert.equal(replay.replay, true); assert.equal(replay.sharedFragments, 3);
+  assert.equal(replay.player.version, 8);
+});
+test("old paginated fragment selection resumes its UID cursor without losing winners or issuing any account twice", async () => {
+  fixture({ kind: "nanika_right", tier: "star" }, 101,
+    Array.from({ length: 121 }, (_, i) => [`u${String(i).padStart(3, "0")}`, 2]));
+  Object.assign(data.get(runRef), { state: "settling",
+    selection: { phase: "psa", count: 100, cursor: { value: 2, id: "u021" } } });
+  for (let i = 21; i < 121; i++) {
+    data.get(`${runRef}/players/u${String(i).padStart(3, "0")}`).psaRankWinner = true;
+  }
+  retry = true; await Promise.all([finalize(), finalize()]);
+  assert.equal(data.get(runRef).presentRewardSelected, 101);
+  assert.equal([...data.keys()].filter(p => p.startsWith(`${runRef}/rewards/`)).length, 101);
+  assert.equal(data.get("nanikaGachaRights/u020").star, 1);
+  assert.equal(data.get("nanikaGachaRights/u000"), undefined);
+  assert.ok([...data.entries()].filter(([p]) => p.startsWith("nanikaGachaRights/")).every(([, value]) => value.star === 1));
+});
+test("rank boundary, fixed ties, zero fragments and stage four exclusions issue only the selected tier once", async () => {
+  fixture({ kind: "nanika_right", tier: "universe" }, 2,
+    [["a", 4], ["b", 4], ["c", 4], ["zero", 0], ["tower", 10, [1, 4]]]);
+  retry = true;
+  await Promise.all([finalize(), finalize()]);
+  assert.equal(data.get("nanikaGachaRights/b").universe, 1);
+  assert.equal(data.get("nanikaGachaRights/a"), undefined);
+  assert.equal(data.get("nanikaGachaRights/c").universe, 1);
+  assert.equal(data.get("nanikaGachaRights/zero"), undefined);
+  assert.equal(data.get("nanikaGachaRights/tower"), undefined);
+  assert.equal(data.get("users/b").points, 100);
+  assert.equal(data.get(runRef).rewardSnapshot.benefit.tier, "universe");
+  assert.deepEqual(data.get(runRef).summary.presentRewards, { selected: 2, issued: 2, pending: 0, shortage: 0 });
+});
+test("new runs cannot inherit legacy PSA rewards and published reward settings cannot be edited", async () => {
+  fixture(undefined, 0, []);
+  const draft = { title: "Fixture", description: "", thumbnail: "/quest/image.jpg", startsAt: 1, endsAt: 1000,
+    publicFlags: ["public"], xAccountList: [], accessCode: "", rules: { ...rules, psaLimit: 2, psaRanking: false } };
+  const saved = await call(quest, "adminSaveQuest", { draft });
+  const created = data.get(`questRuns/${saved.runId}`);
+  assert.deepEqual(created.rules.presentReward, { winnerCount: 0, selection: "fragment_rank" });
+  assert.equal(created.rules.psaLimit, 0);
+  await assert.rejects(call(quest, "adminSaveQuest", { runId: "run", version: 1, draft }));
+  data.get(runRef).state = "draft";
+  await call(quest, "adminSaveQuest", { runId: "run", version: 1, draft });
+  assert.equal(data.get(runRef).rules.presentReward, undefined);
+  assert.equal(data.get(runRef).rules.psaLimit, 2);
+  assert.equal(data.get(runRef).rules.psaRanking, false);
+});
+test("zero rewards, too few eligible players and deleted accounts do not substitute other winners", async () => {
+  fixture(undefined, 0, [["a", 9]]);
+  await finalize(); assert.ok(!data.has("nanikaGachaRights/a"));
+  fixture({ kind: "nanika_right", tier: "present" }, 5, [["a", 1], ["b", 2]]);
+  data.delete("users/b");
+  await finalize();
+  assert.deepEqual(data.get(runRef).summary.presentRewards, { selected: 2, issued: 1, pending: 1, shortage: 3 });
+  assert.equal(data.get(`${runRef}/players/b`).presentReward.status, "pending");
+  assert.equal(data.get("nanikaGachaRights/a").present, 1);
+});
+test("more than 100 ranked winners preserve cursors and immutable receipts through transaction retries", async () => {
+  fixture({ kind: "nanika_right", tier: "star" }, 101,
+    Array.from({ length: 103 }, (_, i) => [`u${String(i).padStart(3, "0")}`, 2]));
+  retry = true; await finalize(); await finalize();
+  assert.equal([...data.keys()].filter(p => p.startsWith(`${runRef}/rewards/`)).length, 101);
+  assert.equal(data.get(runRef).summary.total, 103);
+  assert.ok([...data.entries()].filter(([p]) => p.startsWith("nanikaGachaRights/")).every(([, v]) => v.star === 1));
+});
+test("legacy reservation and issued ticket flags preserve old rewards without reissuing", async () => {
+  fixture({ kind: "nanika_right", tier: "psa" }, 2, [["a", 0], ["b", 0, [1], true]]);
+  delete data.get(runRef).rules.presentReward;
+  data.get(runRef).rules.psaRanking = false;
+  for (const uid of ["a", "b"]) data.get(`${runRef}/players/${uid}`).psaReserved = true;
+  await finalize(); await finalize();
+  assert.equal(data.get("nanikaGachaRights/a").psa, 1);
+  assert.ok(!data.has("nanikaGachaRights/b"));
+  assert.equal(data.get(`${runRef}/players/b`).psaTicketIssued, true);
+});
+test("shipping qualification uses the configured name, never overwrites other claims and cancellation cannot mint points", async () => {
+  fixture({ kind: "shipping", name: "特製セット", image: "/quest/gift.jpg" }, 1, [["a", 3], ["b", 0]]);
+  data.set("selectedRewards/a", { name: "Existing prize" });
+  await finalize();
+  await assert.rejects(call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true }, "b"));
+  await assert.rejects(call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true, name: "Tampered" }, "a"));
+  const claims = await Promise.all([call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true }, "a"),
+    call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true }, "a")]);
+  assert.equal(claims[0].requestId, claims[1].requestId);
+  const requestId = claims[0].requestId, record = data.get(`shippingPending/${requestId}`);
+  assert.equal(record.name, "特製セット"); assert.equal(record.cost, 0); assert.equal(record.source, "quest");
+  assert.equal(data.get("selectedRewards/a").name, "Existing prize");
+  assert.equal(data.get("nanikaGachaRights/a"), undefined);
+  await assert.rejects(call(operations, "adminCancelShipping",
+    { id: requestId, source: "pending", requestId, uid: "a", refundPoints: 10, confirmed: true }));
+  await call(operations, "adminCancelShipping", { id: requestId, source: "pending", requestId, uid: "a", refundPoints: 0, confirmed: true });
+  await call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true }, "a");
+  assert.ok(!data.has(`shippingPending/${requestId}`)); assert.equal(data.get("users/a").points, 100);
+});
+test("admin rights bind retries to administrator, user and tier and audit only one grant", async () => {
+  fixture(undefined, 0, [["a", 1], ["b", 1]]);
+  const request = { uid: "a", tier: "satellite", requestId: "once", confirmed: true, reason: "Fixture" };
+  await assert.rejects(call(operations, "adminGrantNanikaRight", request, "a"), e => e.code === "permission-denied");
+  await assert.rejects(operations.adminGrantNanikaRight.run(request, {}), e => e.code === "unauthenticated");
+  retry = true;
+  const results = await Promise.all([call(operations, "adminGrantNanikaRight", request), call(operations, "adminGrantNanikaRight", request)]);
+  assert.equal(results.filter(r => r.replay).length, 1);
+  assert.equal(data.get("nanikaGachaRights/a").satellite, 1);
+  assert.equal(data.get("users/a").points, 100);
+  assert.equal([...data.keys()].filter(p => p.startsWith("nanikaGachaAudit/")).length, 1);
+  for (const patch of [{ uid: "b" }, { tier: "star" }, { reason: "Different" }, { count: 2 }, { confirmed: false }]) {
+    await assert.rejects(call(operations, "adminGrantNanikaRight", { ...request, ...patch }));
+  }
+  const listing = await call(operations, "adminGetUserNanikaRights", { uid: "a" });
+  assert.equal(listing.items.length, 6);
+  data.get("nanikaGachaRights/a").star = Number.MAX_SAFE_INTEGER;
+  await assert.rejects(call(operations, "adminGrantNanikaRight", { ...request, tier: "star", requestId: "overflow" }));
+});
+test("point history retains target dates and recorded allocation without guessing old metadata or duplicating dual-user records", async () => {
+  fixture(undefined, 0, [["a", 1]]);
+  for (let i = 0; i < 52; i++) data.set(`pointHistory/h${String(i).padStart(2, "0")}`, {
+    user: "a", userId: "a", source: "nibuichi", date: "2026-12-01", added: 166,
+    createdAt: new Timestamp(1800000000 - i), ...(i === 0 ? { totalRewardPoints: 500, winnerCount: 3,
+      allocatedPoints: 166, processingKind: "normal" } : {}),
+  });
+  const first = await call(operations, "adminGetPointHistory", { uid: "a" });
+  assert.equal(first.items.length, 50); assert.equal(first.items[0].date, "2026-12-01");
+  assert.equal(first.items[0].winnerCount, 3); assert.equal(first.items[1].winnerCount, null);
+  const second = await call(operations, "adminGetPointHistory", { uid: "a", cursor: first.nextCursor });
+  assert.equal(second.items.length, 2);
+  assert.equal(new Set([...first.items, ...second.items].map(i => i.id)).size, 52);
+  data.set("pointHistory/nibuichi-backfill-2026-11-29-a", { user: "a", type: "nibuichi", date: "2026-11-29",
+    added: 166, createdAt: new Timestamp(1800001000) });
+  data.set("nibuichi_daily/2026-11-29/predictions/a", { rewardPoints: 500, perUserReward: 166 });
+  const legacy = (await call(operations, "adminGetPointHistory", { uid: "a" })).items[0];
+  assert.equal(legacy.source, "nibuichi"); assert.equal(legacy.totalRewardPoints, 500);
+  assert.equal(legacy.allocatedPoints, 166); assert.equal(legacy.winnerCount, null);
+});

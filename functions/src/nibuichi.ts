@@ -1,15 +1,16 @@
 import * as admin from "firebase-admin";
 import * as functions from "firebase-functions/v1";
-import { getFirestore, FieldValue, Timestamp } from "firebase-admin/firestore";
+import { getFirestore, Timestamp } from "firebase-admin/firestore";
 
-import { getYesterdayJST6, getTodayJST6, nowJST } from "./common/date";
+import { nowJST } from "./common/date";
+import { NIBUICHI_PREDICTIONS, nibuichiDate, settlePendingNibuichi, continuePendingNibuichi } from "./nibuichiSettlement";
 
 if (!admin.apps.length) {
   admin.initializeApp();
 }
 
 const db = getFirestore();
-const validPredictions = ["bakuado", "nibuni", "nibuichi", "nibuzero"];
+const validPredictions = NIBUICHI_PREDICTIONS;
 
 /* ============================================================
    ★ 自動：ニブイチ前日集計（v1 化）
@@ -19,141 +20,15 @@ export const processNibuichiDaily = functions
   .pubsub.schedule("5 6 * * *")
   .timeZone("Asia/Tokyo")
   .onRun(async () => {
-    console.log("=== processNibuichiDaily START ===");
+    await settlePendingNibuichi(db, nibuichiDate(new Date(), true));
+  });
 
-    const targetDate = getYesterdayJST6();
-    console.log("targetDate:", targetDate);
-
-    const dailyRef = db.collection("nibuichi_global").doc(targetDate);
-    const dailySnap = await dailyRef.get();
-
-    if (!dailySnap.exists) {
-      console.log("昨日の結果が未登録のため終了");
-      return;
-    }
-
-    const dailyData = dailySnap.data()!;
-    const result = dailyData.result;
-    const rewardPoints = dailyData.rewardPoints ?? 0;
-
-    const predSnap = await db
-      .collection("nibuichi_user_predictions")
-      .where("date", "==", targetDate)
-      .get();
-
-    console.log("pred count:", predSnap.size);
-
-    if (predSnap.size === 0) {
-      console.log("予想0件のため終了");
-      return;
-    }
-
-    let hitCount = 0;
-    for (const docSnap of predSnap.docs) {
-      const data = docSnap.data();
-      if (data.prediction === result) hitCount++;
-    }
-
-    const perUserReward =
-      hitCount > 0 ? Math.floor(rewardPoints / hitCount) : 0;
-
-    console.log("hitCount:", hitCount);
-    console.log("perUserReward:", perUserReward);
-
-    const statsBatch = db.batch();
-    const userBatch = db.batch();
-    const deleteBatch = db.batch();
-    const archiveBatch = db.batch();
-
-    for (const docSnap of predSnap.docs) {
-      const data = docSnap.data();
-      const uid = data.uid;
-      const prediction = data.prediction;
-
-      const isHit = prediction === result;
-
-      const userStatsRef = db.collection("nibuichi_user_stats").doc(uid);
-      const userStatsSnap = await userStatsRef.get();
-      const userStats = userStatsSnap.exists
-        ? userStatsSnap.data()!
-        : { total: 0, hit: 0, weeklyTotal: 0, weeklyHit: 0 };
-
-      statsBatch.set(
-        userStatsRef,
-        {
-          total: userStats.total + 1,
-          hit: userStats.hit + (isHit ? 1 : 0),
-          weeklyTotal: (userStats.weeklyTotal ?? 0) + 1,
-          weeklyHit: (userStats.weeklyHit ?? 0) + (isHit ? 1 : 0),
-          updatedAt: Timestamp.now(),
-        },
-        { merge: true }
-      );
-
-      if (isHit && perUserReward > 0) {
-        const userRef = db.collection("users").doc(uid);
-
-        userBatch.update(userRef, {
-          points: FieldValue.increment(perUserReward),
-        });
-
-        const phRef = db.collection("pointHistory").doc();
-        userBatch.set(phRef, {
-          id: phRef.id,
-          user: uid,
-          type: "nibuichi",
-          added: perUserReward,
-          prediction,
-          result,
-          date: targetDate,
-          createdAt: Timestamp.now(),
-        });
-      }
-
-      const historyRef = db
-        .collection("nibuichi_daily")
-        .doc(targetDate)
-        .collection("predictions")
-        .doc(uid);
-
-      statsBatch.set(
-        historyRef,
-        {
-          uid,
-          prediction,
-          result,
-          rewardPoints,
-          perUserReward: isHit ? perUserReward : 0,
-          createdAt: Timestamp.now(),
-        },
-        { merge: true }
-      );
-
-      const archiveRef = db
-        .collection("nibuichi_user_predictions_archive")
-        .doc(docSnap.id);
-
-      archiveBatch.set(archiveRef, {
-        ...data,
-        archivedAt: Timestamp.now(),
-      });
-
-      deleteBatch.delete(docSnap.ref);
-    }
-
-    await statsBatch.commit();
-    await userBatch.commit();
-    await archiveBatch.commit();
-    await deleteBatch.commit();
-
-    console.log("=== processNibuichiDaily END ===");
-
-    await db.collection("systemLogs").add({
-      type: "nibuichiDailyReset",
-      executedAt: Timestamp.now(),
-      targetDate,
-      hitCount,
-    });
+export const continueNibuichiDailySettlement = functions
+  .region("us-east1")
+  .pubsub.schedule("*/5 * * * *")
+  .timeZone("Asia/Tokyo")
+  .onRun(async () => {
+    await continuePendingNibuichi(db);
   });
 
 /* ============================================================
@@ -177,131 +52,7 @@ export const manualResetNibuichiDaily = functions
       );
     }
 
-    const targetDate = getYesterdayJST6();
-    const dailyRef = db.collection("nibuichi_global").doc(targetDate);
-    const dailySnap = await dailyRef.get();
-    if (!dailySnap.exists) {
-      return { message: "昨日の結果が未登録のため終了" };
-    }
-
-    const dailyData = dailySnap.data()!;
-    const result = dailyData.result;
-    const rewardPoints = dailyData.rewardPoints ?? 0;
-
-    const predSnap = await db
-      .collection("nibuichi_user_predictions")
-      .where("date", "==", targetDate)
-      .get();
-
-    if (predSnap.size === 0) {
-      return { message: "予想0件のため処理なし" };
-    }
-
-    let hitCount = 0;
-    for (const docSnap of predSnap.docs) {
-      const data = docSnap.data();
-      if (data.prediction === result) hitCount++;
-    }
-
-    const perUserReward =
-      hitCount > 0 ? Math.floor(rewardPoints / hitCount) : 0;
-
-    const statsBatch = db.batch();
-    const userBatch = db.batch();
-    const deleteBatch = db.batch();
-    const archiveBatch = db.batch();
-
-    for (const docSnap of predSnap.docs) {
-      const data = docSnap.data();
-      const uid = data.uid;
-      const prediction = data.prediction;
-
-      const isHit = prediction === result;
-
-      const userStatsRef = db.collection("nibuichi_user_stats").doc(uid);
-      const userStatsSnap = await userStatsRef.get();
-
-      const userStats = userStatsSnap.exists
-        ? userStatsSnap.data()!
-        : { total: 0, hit: 0, weeklyTotal: 0, weeklyHit: 0 };
-
-      statsBatch.set(
-        userStatsRef,
-        {
-          total: userStats.total + 1,
-          hit: userStats.hit + (isHit ? 1 : 0),
-          weeklyTotal: (userStats.weeklyTotal ?? 0) + 1,
-          weeklyHit: (userStats.weeklyHit ?? 0) + (isHit ? 1 : 0),
-          updatedAt: Timestamp.now(),
-        },
-        { merge: true }
-      );
-
-      if (isHit && perUserReward > 0) {
-        const userRef = db.collection("users").doc(uid);
-
-        userBatch.update(userRef, {
-          points: FieldValue.increment(perUserReward),
-        });
-
-        const phRef = db.collection("pointHistory").doc();
-        userBatch.set(phRef, {
-          id: phRef.id,
-          user: uid,
-          type: "nibuichi",
-          added: perUserReward,
-          prediction,
-          result,
-          date: targetDate,
-          createdAt: Timestamp.now(),
-        });
-      }
-
-      const historyRef = db
-        .collection("nibuichi_daily")
-        .doc(targetDate)
-        .collection("predictions")
-        .doc(uid);
-
-      statsBatch.set(
-        historyRef,
-        {
-          uid,
-          prediction,
-          result,
-          rewardPoints,
-          perUserReward: isHit ? perUserReward : 0,
-          createdAt: Timestamp.now(),
-        },
-        { merge: true }
-      );
-
-      const archiveRef = db
-        .collection("nibuichi_user_predictions_archive")
-        .doc(docSnap.id);
-
-      archiveBatch.set(archiveRef, {
-        ...data,
-        archivedAt: Timestamp.now(),
-      });
-
-      deleteBatch.delete(docSnap.ref);
-    }
-
-    await statsBatch.commit();
-    await userBatch.commit();
-    await archiveBatch.commit();
-    await deleteBatch.commit();
-
-    await db.collection("systemLogs").add({
-      type: "nibuichiDailyReset",
-      executedAt: Timestamp.now(),
-      targetDate,
-      hitCount,
-      manual: true,
-    });
-
-    return { message: `ニブイチ手動集計完了（対象日：${targetDate}）` };
+    return settlePendingNibuichi(db, nibuichiDate(new Date(), true), true);
   });
 
 /* ============================================================
@@ -420,23 +171,22 @@ export const saveNibuichiPrediction = functions
       throw new functions.https.HttpsError("invalid-argument", "予想の値が不正です");
     }
 
-    const date = getTodayJST6();
+    const date = nibuichiDate();
 
     const ref = db
       .collection("nibuichi_user_predictions")
       .doc(`${uid}_${date}`);
 
-    const snap = await ref.get();
-    if (snap.exists) {
-      throw new functions.https.HttpsError("already-exists", "本日はすでに予想済みです");
-    }
-
-    await ref.set({
-      uid,
-      date,
-      prediction,
-      fixed: false,
-      createdAt: Timestamp.now(),
+    await db.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      const job = await tx.get(db.collection("nibuichi_daily").doc(date));
+      if (date !== nibuichiDate() || job.data()?.settlementStatus) {
+        throw new functions.https.HttpsError("failed-precondition", "予想受付期間が終了しました");
+      }
+      if (snap.exists) {
+        throw new functions.https.HttpsError("already-exists", "本日はすでに予想済みです");
+      }
+      tx.create(ref, { uid, date, prediction, fixed: false, createdAt: Timestamp.now() });
     });
 
     return { message: "予想を保存しました" };
@@ -451,7 +201,7 @@ export const submitNibuichiResult = functions
     }
 
     const result = data.result;
-    const rewardPoints = data.rewardPoints ?? 0;
+    const rewardPoints = data.rewardPoints === undefined ? 0 : data.rewardPoints;
 
     const adminSnap = await db.collection("admins").doc(uid).get();
     if (!adminSnap.exists) {
@@ -464,21 +214,20 @@ export const submitNibuichiResult = functions
     if (!validPredictions.includes(result)) {
       throw new functions.https.HttpsError("invalid-argument", "結果の値が不正です");
     }
-
-    const date = getTodayJST6();
+    if (typeof rewardPoints !== "number" || !Number.isSafeInteger(rewardPoints) || rewardPoints < 0) {
+      throw new functions.https.HttpsError("invalid-argument", "配布総額は0以上の安全な整数で指定してください");
+    }
+    const date = nibuichiDate();
 
     const ref = db.collection("nibuichi_global").doc(date);
 
-    await ref.set(
-      {
-        date,
-        result,
-        rewardPoints,
-        processed: true,
-        updatedAt: Timestamp.now(),
-      },
-      { merge: true }
-    );
+    await db.runTransaction(async tx => {
+      const job = await tx.get(db.collection("nibuichi_daily").doc(date));
+      if (date !== nibuichiDate() || job.data()?.settlementStatus) {
+        throw new functions.https.HttpsError("failed-precondition", "確定済みの配分は変更できません");
+      }
+      tx.set(ref, { date, result, rewardPoints, processed: true, updatedAt: Timestamp.now() }, { merge: true });
+    });
 
     return { message: "今日の結果を登録しました" };
   });
@@ -538,7 +287,7 @@ export const getNibuichiUserStats = functions
       throw new functions.https.HttpsError("unauthenticated", "ログインが必要です");
     }
 
-    const today = getTodayJST6();
+    const today = nibuichiDate();
 
     const statsRef = db.collection("nibuichi_user_stats").doc(uid);
     const statsSnap = await statsRef.get();

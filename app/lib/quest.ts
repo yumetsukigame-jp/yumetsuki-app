@@ -2,7 +2,13 @@
 
 import { httpsCallable } from "firebase/functions";
 import { functions } from "@/firebase";
-import type { QuestPlayer, QuestProgress, QuestPublicRun } from "@/functions/src/quest/types";
+import type { QuestPlayer, QuestProgress, QuestPublicRun, QuestSlotSummary } from "@/functions/src/quest/types";
+
+export const questSlots = [
+  { id: 1, color: "青", file: "pawn-slot-1-blue.webp" },
+  { id: 2, color: "緑", file: "pawn-slot-2-green.webp" },
+  { id: 3, color: "赤", file: "pawn-slot-3-ruby.webp" },
+] as const;
 
 export type QuestView = {
   run: QuestPublicRun | null;
@@ -11,6 +17,11 @@ export type QuestView = {
   dueDice?: number;
   serverNow: number;
   forecast?: { low: number; median: number; high: number; policy: string; samples: number; groups?: Record<keyof typeof questGroups, number> } | null;
+  allowedSlots?: number;
+  slotId?: number;
+  slots?: QuestSlotSummary[];
+  sharedFragments?: number;
+  fragmentVersion?: number;
 };
 export type QuestRankingData = {
   items: QuestProgress[]; own: QuestProgress | null; nextCursor: string | null;

@@ -48,6 +48,8 @@ async function main() {
           completedGroups: { top: 0, upper: 0, middle: 1, lower: 1 }, stages: { 1: 3, 2: 3, 3: 2, 4: 0 } } };
       let player = createPlayer({ tileId: "s3-05", used: 8, starPoints: 35, pending: { kind: "branch", steps: 3 }, version: 8, lastDie: 5 });
       const requests = [], saves = new Map(), calls = [], errors = [], adminRuns = [];
+      const questShippingClaims = [];
+      let dropQuestShippingResponse = true;
       const bulkRequests = [], bulkSaves = new Map();
       const deleteRequests = [], deleteSaves = new Map();
       let dropBulkResponse = true;
@@ -111,11 +113,23 @@ async function main() {
           result = { joined: true };
         }
         else if (action === "listQuestProgress") result = ranking(input);
+        else if (action === "claimQuestPresentShipping") {
+          assert.deepEqual(input, { runId: run.id, confirmed: true });
+          questShippingClaims.push(input);
+          player.presentReward = { ...player.presentReward, status: "claimed", requestId: "quest-shipping-fixture" };
+          if (dropQuestShippingResponse) {
+            dropQuestShippingResponse = false;
+            return route.fulfill({ status: 503, headers: cors, contentType: "application/json",
+              body: JSON.stringify({ error: { status: "UNAVAILABLE", message: "発送の応答を受け取れませんでした" } }) });
+          }
+          result = { requestId: "quest-shipping-fixture", replay: true };
+        }
         else if (action === "listQuestArchives") result = { items: [archive], nextCursor: null };
         else if (action === "actQuest") {
           if (runDeleted) return route.fulfill({ status: 404, headers: cors, contentType: "application/json",
             body: JSON.stringify({ error: { status: "NOT_FOUND", message: "開催が削除されています（画面テスト）" } }) });
-          assert.deepEqual(Object.keys(input).sort(), ["action", "requestId", "runId", "version"]);
+          assert.deepEqual(Object.keys(input).sort(), ["action", "requestId", "runId", "slotId", "version"]);
+          assert.equal(input.slotId, 1);
           requests.push(input);
           if (saves.has(input.requestId)) result = { player: saves.get(input.requestId), replay: true };
           else {
@@ -165,6 +179,7 @@ async function main() {
           assert.equal(input.draft.rules.boardVersion, adminRuns.find(run => run.id === input.runId)?.rules.boardVersion ?? "quest-board-v3");
           assert.equal(input.draft.rules.middleMin, 52);
           assert.equal(input.draft.rules.psaLimit, 2);
+          if (input.draft.rules.presentReward) assert.equal(input.draft.rules.presentReward.benefit.tier, "universe");
           if (input.draft.rules.distribution.mode !== "interval") {
             assert.ok(!("intervalHours" in input.draft.rules.distribution));
             assert.ok(!("intervalCount" in input.draft.rules.distribution));
@@ -238,7 +253,7 @@ async function main() {
       await page.getByRole("heading", { name: "進む道を選ぶ" }).waitFor();
       assert.equal(await page.getByText(run.description, { exact: true }).isVisible(), false);
       const initialBoard = await page.locator('[class*="playArea"] [class*="board"]').boundingBox();
-      assert.ok(initialBoard.y < 844, `${name}: map must follow the operation area`);
+      assert.ok(initialBoard.y < 844, `${name}: map must follow the operation area (top ${initialBoard.y}px)`);
       const information = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: /^開催情報・参加条件$/ }) });
       assert.equal(await information.evaluate(element => element.open), false);
       await page.getByText("現在：保証", { exact: true }).waitFor();
@@ -315,10 +330,10 @@ async function main() {
       }
       await page.getByRole("button", { name: /^1 書斎/ }).click();
       await page.locator("button[data-kind]").filter({ has: badges }).first().click();
-      await page.getByText(/止まるとPSAのかけら＋１/).waitFor();
+      await page.getByText(/止まるとプレゼントのかけら＋１/).waitFor();
       await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).click();
-      await page.locator('[data-overlay="reward"]').getByText("PSAのかけら ＋1", { exact: true }).waitFor();
-      await page.getByText("PSAのかけら 1／5", { exact: true }).waitFor();
+      await page.locator('[data-overlay="reward"]').getByText("1枠目のプレゼントのかけら ＋1", { exact: true }).waitFor();
+      await page.getByText("プレゼントのかけら 1／5", { exact: true }).waitFor();
       const psaPanel = page.locator('[class*="questOperation"] [class*="psaPanel"]');
       assert.equal(await psaPanel.locator('[class*="fragmentCollection"] img').count(), 5);
       assert.equal(await psaPanel.locator('[class*="fragmentCollection"] img[data-filled="true"]').count(), 1);
@@ -340,14 +355,14 @@ async function main() {
       player = createPlayer({ psaFragments: 4 });
       await page.reload();
       await preview.locator("summary").click();
-      await preview.locator("li").nth(1).getByText("PSAチケット枠を確保", { exact: false }).waitFor();
+      await preview.locator("li").nth(1).getByText("プレゼント枠を確保", { exact: false }).waitFor();
       dropResponse = true;
       await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).click();
       await page.getByRole("alert").filter({ hasText: "応答を受け取れませんでした" }).waitFor();
       assert.equal(await preview.count(), 0);
       const reservedRequest = requests.at(-1);
       await page.reload();
-      await page.getByText("PSAチケット枠を確保済み", { exact: true }).waitFor();
+      await page.getByText("プレゼント枠を確保済み", { exact: true }).waitFor();
       await page.getByRole("button", { name: "前回の結果を確認", exact: true }).click();
       await page.locator('[class*="playFeedback"]').filter({ hasText: "保存済みの結果" }).waitFor();
       assert.deepEqual(requests.at(-1), reservedRequest);
@@ -358,23 +373,23 @@ async function main() {
       updateQuestScore(player, run.rules);
       await page.reload();
       await preview.locator("summary").click();
-      await preview.locator("li").nth(1).getByText("PSAチケット枠が失効", { exact: false }).waitFor();
+      await preview.locator("li").nth(1).getByText("プレゼント枠が失効", { exact: false }).waitFor();
       await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).click();
-      await page.getByText("第４ステージ到達により、かけら・チケット枠は失効しました。", { exact: true }).waitFor();
+      await page.getByText("第４ステージ到達により、かけら・プレゼント枠は失効しました。", { exact: true }).waitFor();
       await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
       await page.getByRole("button", { name: /^1 書斎/ }).click();
       assert.equal(await badges.count(), 0);
       psaReservedCount = 2;
       player = createPlayer({ psaFragments: 4 });
       await page.reload();
-      await page.getByText("チケット枠が埋まり、かけらの出現は終了しました。", { exact: true }).waitFor();
+      await page.getByText("プレゼント枠が埋まり、かけらの出現は終了しました。", { exact: true }).waitFor();
       assert.equal(await badges.count(), 0);
-      assert.ok(!(await preview.locator("li").allTextContents()).some(text => text.includes("PSA")));
+      assert.ok(!(await preview.locator("li").allTextContents()).some(text => text.includes("プレゼント")));
       player = createPlayer({ psaReserved: true, psaTicketIssued: true });
       player.result = questResult(player, run.rules);
       run.state = "archived";
       await page.reload();
-      await page.getByRole("link", { name: "何かのPSAガチャへ", exact: true }).waitFor();
+      await page.getByRole("link", { name: /当選権利1回分を使う/ }).waitFor();
       assert.equal(await preview.count(), 0);
       run.rules = rules; run.state = "published"; nextDie = 6; psaReservedCount = 0;
       player = createPlayer({ starPoints: 170 });
@@ -396,7 +411,7 @@ async function main() {
       assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).isEnabled(), true);
       await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).click();
       await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor({ state: "detached" });
-      await page.waitForFunction(key => !localStorage.getItem(key), `quest-request:${uid}:${run.id}`);
+      await page.waitForFunction(key => !localStorage.getItem(key), `quest-request:${uid}:${run.id}:1`);
       await page.waitForFunction(() => ![...document.querySelectorAll("button")].find(button => button.textContent === "星のサイコロを振る").disabled);
       assert.equal(player.normalGranted, 4);
       assert.equal(player.used, 2);
@@ -556,7 +571,7 @@ async function main() {
       runDeleted = true;
       await page.getByRole("button", { name: "前回の結果を確認", exact: true }).click();
       await page.getByText("現在表示できる開催はありません。", { exact: false }).waitFor();
-      assert.equal(await page.evaluate(key => localStorage.getItem(key), `quest-request:${uid}:${run.id}`), null);
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), `quest-request:${uid}:${run.id}:1`), null);
       runDeleted = false;
       questReloadDelay = 0;
       const showState = async (overrides = {}, ruleOverrides = {}, reservedCount = 0) => {
@@ -603,17 +618,17 @@ async function main() {
         }
       }
       await showState({ psaFragments: 5 }, { psaRanking: true, upperSeats: 1, lowerSeats: 1 }, 2);
-      await psaPanel.getByText("PSAのかけら 5個", { exact: true }).waitFor();
+      await psaPanel.getByText("プレゼントのかけら 5個", { exact: true }).waitFor();
       await page.getByText("評価点の目安：保証", { exact: true }).waitFor();
       await page.getByText("耐えまであと52点", { exact: true }).waitFor();
       await page.getByText("最低人数の不足分は開催終了時に補います。", { exact: true }).waitFor();
-      await highlights.getByText(/PSAのかけら/).first().waitFor();
+      await highlights.getByText(/プレゼントのかけら/).first().waitFor();
       nextDie = 2;
       await roll.click();
       await waitForPlayback();
       assert.equal(player.psaFragments, 6);
       assert.equal(player.psaReserved, false);
-      await psaPanel.getByText("PSAのかけら 6個", { exact: true }).waitFor();
+      await psaPanel.getByText("プレゼントのかけら 6個", { exact: true }).waitFor();
       await page.emulateMedia({ reducedMotion: "reduce" });
       await showState({}, { psaRanking: true });
       nextDie = 1;
@@ -707,14 +722,14 @@ async function main() {
         assert.doesNotMatch(await page.locator("body").innerText(), /current-quest|s[1-4]-\d|s3-loop-|試算件数|20,000/);
         await allFaces.locator("summary").click();
         assert.equal(await allFaces.locator("li").count(), 6);
-        await allFaces.getByText(/PSA枠は先着/).waitFor();
+        await allFaces.getByText(/プレゼント枠は先着/).waitFor();
         const firstFace = await allFaces.locator("li").nth(0).boundingBox();
         const secondFace = await allFaces.locator("li").nth(1).boundingBox();
         assert.ok(secondFace.x > firstFace.x && Math.abs(secondFace.y - firstFace.y) < 2);
-        assert.ok(await allFaces.locator("li").nth(1).innerText().then(text => text.includes("PSAのかけら ＋1")));
+        assert.ok(await allFaces.locator("li").nth(1).innerText().then(text => text.includes("プレゼントのかけら ＋1")));
         nextDie = 2;
         await roll.click();
-        await page.locator('[class*="playFeedback"]').getByText(/出目 2.*PSAのかけら/).waitFor();
+        await page.locator('[class*="playFeedback"]').getByText(/出目 2.*プレゼントのかけら/).waitFor();
         assert.equal(player.psaFragments, 1);
         assert.equal(player.level, 2);
         assert.equal(await psaPanel.locator('img[data-filled="true"]').count(), 1);
@@ -732,20 +747,20 @@ async function main() {
       await receive.waitFor();
       assert.ok((await receive.boundingBox()).y < (await page.locator("[data-quest-map]").boundingBox()).y);
       await showState({ psaFragments: 4 });
-      await highlights.getByText(/PSA枠を確保/).first().waitFor();
+      await highlights.getByText(/プレゼント枠を確保/).first().waitFor();
       nextDie = 2;
       await roll.click();
-      await psaPanel.getByText(/PSAチケット枠を確保済み/).waitFor();
+      await psaPanel.getByText(/プレゼント枠を確保済み/).waitFor();
       assert.equal(player.psaReserved, true);
       await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
       await showState({ psaFragments: 4 }, {}, 2);
-      await psaPanel.getByText("チケット枠が埋まり、かけらの出現は終了しました。", { exact: true }).waitFor();
-      assert.equal(await highlights.getByText(/PSAのかけら|PSA枠を確保/).count(), 0);
+      await psaPanel.getByText("プレゼント枠が埋まり、かけらの出現は終了しました。", { exact: true }).waitFor();
+      assert.equal(await highlights.getByText(/プレゼントのかけら|プレゼント枠を確保/).count(), 0);
       await showState({ tileId: "s3-20", used: 12, starPoints: 60, reachedStages: [1, 2, 3], psaReserved: true }, {}, 1);
-      await highlights.getByText(/次の舞台.*PSA枠失効/).first().waitFor();
+      await highlights.getByText(/次の舞台.*プレゼント枠失効/).first().waitFor();
       nextDie = 1;
       await roll.click();
-      await psaPanel.getByText("第４ステージ到達により、かけら・チケット枠は失効しました。", { exact: true }).waitFor();
+      await psaPanel.getByText("第４ステージ到達により、かけら・プレゼント枠は失効しました。", { exact: true }).waitFor();
       assert.equal(player.psaReserved, false);
       assert.equal(player.psaFragments, 0);
       await page.waitForFunction(() => !document.querySelector('[data-overlay]'));
@@ -783,14 +798,14 @@ async function main() {
       run.state = "settling";
       await page.reload();
       await page.getByText("結果を集計中", { exact: true }).waitFor();
-      await psaPanel.getByText("PSAチケット枠を確保済み · 結果確定後に付与", { exact: true }).waitFor();
+      await psaPanel.getByText("プレゼント枠を確保済み · 結果確定後に付与", { exact: true }).waitFor();
       assert.equal(await roll.count(), 0);
       player.result = questResult(player, run.rules);
       player.psaTicketIssued = true;
       run.state = "archived";
       await page.reload();
       await page.getByText("最終グループ：耐え", { exact: true }).waitFor();
-      const ticketLink = psaPanel.getByRole("link", { name: "何かのPSAガチャへ", exact: true });
+      const ticketLink = psaPanel.getByRole("link", { name: "何かのPSAガチャの当選権利1回分を使う", exact: true });
       await ticketLink.waitFor();
       assert.equal(await ticketLink.getAttribute("href"), "/nanika-gacha");
       assert.equal(await roll.count(), 0);
@@ -822,7 +837,7 @@ async function main() {
       await gradeCard.getByText("月明かりの小径を利用しました。", { exact: true }).waitFor();
       const reportRows = page.getByRole("table").locator("tbody tr");
       assert.deepEqual(await reportRows.locator("th").allTextContents(), ["保証", "耐え", "アド", "爆アド"]);
-      assert.deepEqual(await reportRows.allTextContents(), ["保証1人1人", "耐え2人1人", "アド0人0人", "爆アド0人0人"]);
+      assert.deepEqual(await reportRows.allTextContents(), ["保証1枠1枠", "耐え2枠1枠", "アド0枠0枠", "爆アド0枠0枠"]);
       assert.deepEqual(player.result, savedArchiveResult, "Display labels must not alter stored result keys or scores");
       assert.ok(calls.filter(call => call.action === "getQuest" && call.input.archive).every(call => call.input.runId === archive.id));
       assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).count(), 0);
@@ -832,15 +847,33 @@ async function main() {
       await page.getByText(/最終評価が「保証」だった場合に「耐え」へ上がります/).waitFor();
       assert.doesNotMatch(await page.locator("body").innerText(), /最上位・上位・中間・下位/);
       assert.equal(await page.locator('img').evaluateAll(images => images.filter(image => decodeURIComponent(image.src).includes("/quest/")).length), 8);
+      await showState({ psaFragments: 3, presentReward: { status: "issued", benefit: { kind: "shipping", name: "星のプレゼント" } } },
+        { psaLimit: 1, psaRanking: true, presentReward: { winnerCount: 1, selection: "fragment_rank", benefit: { kind: "shipping", name: "星のプレゼント" } } });
+      player.result = questResult(player, run.rules); run.state = "archived";
+      await page.reload();
+      await page.getByText("星のプレゼントの発送申請権を獲得", { exact: true }).waitFor();
+      const shippingButton = page.getByRole("button", { name: "発送を申し込む", exact: true });
+      page.once("dialog", dialog => dialog.dismiss());
+      await shippingButton.click();
+      assert.equal(questShippingClaims.length, 0);
+      page.once("dialog", dialog => dialog.accept());
+      await shippingButton.click();
+      await page.getByRole("alert").filter({ hasText: "発送の応答を受け取れませんでした" }).waitFor();
+      page.once("dialog", dialog => dialog.accept());
+      await shippingButton.click();
+      await page.getByText("発送申請を受け付けました。", { exact: true }).first().waitFor();
+      assert.equal(questShippingClaims.length, 2);
+      assert.deepEqual(questShippingClaims[0], questShippingClaims[1]);
+      assert.equal(await shippingButton.count(), 0);
+      await page.getByRole("link", { name: "受取画面へ", exact: true }).waitFor();
       await page.goto(`${base}/admin/quest`);
       await page.getByRole("heading", { name: "新規開催の設定" }).waitFor();
-      const psaRankToggle = page.getByLabel("PSAはかけらの順位で配布", { exact: true });
-      assert.equal(await psaRankToggle.isChecked(), true);
+      const rewardKind = page.getByLabel("プレゼントの報酬方式");
+      assert.equal(await rewardKind.inputValue(), "");
       assert.equal(await page.getByLabel("アド以上の最低人数", { exact: true }).inputValue(), "0");
       assert.equal(await page.getByLabel("保証以下の最低人数", { exact: true }).inputValue(), "0");
       await page.getByText(/設定人数は上限ではありません/).waitFor();
-      await psaRankToggle.uncheck();
-      assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "0");
+      assert.equal(await page.getByLabel(/プレゼントの当選人数/).inputValue(), "0");
       await page.locator("summary").filter({ hasText: /^トップメニューの公開範囲$/ }).click();
       const menuSelect = page.getByRole("combobox", { name: "メニューのリンクを利用できる対象" });
       await menuSelect.selectOption("subscriber");
@@ -873,7 +906,9 @@ async function main() {
       await page.getByLabel("配布方式").selectOption("");
       assert.equal(await page.getByRole("button", { name: "確定した設定で開催を公開する" }).count(), 0);
       await page.getByLabel("開催名", { exact: true }).fill("ローカル検証のみ");
-      await page.getByLabel(/何かのPSAガチャ チケット上限/).fill("2");
+      await page.getByLabel(/プレゼントの当選人数/).fill("2");
+      await rewardKind.selectOption("nanika_right");
+      await page.getByLabel("対象ガチャ").selectOption("universe");
       await page.getByLabel("開始日時（日本時間）").fill("2026-11-23T12:00");
       await page.getByLabel("終了日時（日本時間）").fill("2026-12-10T12:00");
       await page.getByLabel("配布方式").selectOption("admin");
@@ -893,22 +928,23 @@ async function main() {
       await publish.waitFor();
       await page.getByRole("button", { name: "新しい開催を作る", exact: true }).click();
       assert.equal(await page.getByLabel("開催名", { exact: true }).inputValue(), "");
-      assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "0");
+      assert.equal(await page.getByLabel(/プレゼントの当選人数/).inputValue(), "0");
       assert.equal(await page.getByLabel("１レベル上がる星ポイント", { exact: true }).inputValue(), "12");
       assert.equal(await page.getByLabel("上位の下限評価点", { exact: true }).inputValue(), "68");
       assert.equal(await publish.count(), 0);
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       await publish.waitFor();
-      assert.equal(await psaRankToggle.isChecked(), false, "Saved legacy reward mode must be retained");
+      assert.equal(await rewardKind.inputValue(), "nanika_right", "Saved reward kind must be retained");
+      assert.equal(await page.getByLabel("対象ガチャ").inputValue(), "universe");
       assert.equal(await calendarToggle.isChecked(), true);
-      assert.equal(await page.getByLabel(/何かのPSAガチャ チケット上限/).inputValue(), "2");
+      assert.equal(await page.getByLabel(/プレゼントの当選人数/).inputValue(), "2");
       assert.equal(await page.getByLabel("１レベル上がる星ポイント", { exact: true }).inputValue(), "15");
       assert.equal(await page.getByLabel("上位の下限評価点", { exact: true }).inputValue(), "64");
       assert.equal(await publish.isEnabled(), false);
       assert.equal(await page.getByText("最新版の設定で分布試算を行ってください。", { exact: true }).count(), 0);
       assert.equal(await page.getByLabel(/検討記録/).count(), 0);
       await page.getByText("下の設定確認にチェックしてください。", { exact: true }).waitFor();
-      await page.getByLabel("参加対象・配布・救済・評価境界を確認しました", { exact: true }).check();
+      await page.getByLabel("参加対象・配布・報酬人数と方式・救済・評価境界を確認しました", { exact: true }).check();
       assert.equal(await publish.isEnabled(), true);
       assert.equal(calls.filter(call => call.action === "adminSimulateQuest").length, 0);
       assert.equal(await page.getByText("公開ボタンが無効になっている理由", { exact: true }).count(), 0);
@@ -978,15 +1014,17 @@ async function main() {
       await page.getByRole("status").filter({ hasText: "「削除用下書き」を完全削除しました" }).waitFor();
       assert.equal(adminRuns.length, 0);
       assert.equal(deleteSaves.size, 2);
-      adminRuns.push({ ...run, id: "psa-rate-draft", title: "PSA試算の表示確認", state: "draft",
-        rules: { ...run.rules, psaLimit: 2 }, xAccountList: [], simulation: null, simulatedVersion: null });
+      const legacyRules = { ...run.rules, psaLimit: 2, psaRanking: false };
+      delete legacyRules.presentReward;
+      adminRuns.push({ ...run, id: "psa-rate-draft", title: "旧開催の試算表示確認", state: "draft",
+        rules: legacyRules, xAccountList: [], simulation: null, simulatedVersion: null });
       await page.getByRole("button", { name: "一覧を更新", exact: true }).click();
       await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
       await page.locator("summary").filter({ hasText: /^分布試算（任意）$/ }).click();
       assert.equal(await calendarToggle.isChecked(), false, "Saved legacy drafts must not gain calendar effects");
       await page.getByRole("button", { name: "保存した設定で分布を試算する", exact: true }).click();
       await page.getByText("各２万件、６条件の試算を保存しました。", { exact: false }).waitFor();
-      await page.getByRole("columnheader", { name: "PSA５個達成（下位・中間）", exact: true }).waitFor();
+      await page.getByRole("columnheader", { name: "かけら５個達成（下位・中間）", exact: true }).waitFor();
       assert.equal(await page.getByRole("cell", { name: "20.00%", exact: true }).count(), 6);
       await calendarToggle.check();
       await page.getByLabel("配布方式").selectOption("interval");
@@ -1009,6 +1047,7 @@ async function main() {
       ]);
       await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
       assert.equal(adminRuns[0].rules.distribution.mode, "admin");
+      const psaRankToggle = page.getByLabel("プレゼントのかけらの順位で配布", { exact: true });
       await psaRankToggle.check();
       await page.getByLabel("アド以上の最低人数", { exact: true }).fill("3");
       await page.getByLabel("保証以下の最低人数", { exact: true }).fill("4");

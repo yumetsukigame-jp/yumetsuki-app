@@ -1,6 +1,7 @@
 import { questDieSteps } from "./workday";
 import { advanceQuest, questStage, questTile } from "./engine";
 import type { QuestRules, QuestState } from "./types";
+import { questPresentReward, questRewardRanked } from "./rewards";
 
 export const PSA_FRAGMENT_TARGET = 5;
 const fragmentTiles = new Set([
@@ -28,16 +29,17 @@ export function applyQuestPsa(previous: QuestState, next: QuestState, slots: num
 
 export function previewQuestRoll(state: QuestState, rules: QuestRules, die: number, psaSlots: number) {
   const next = advanceQuest(state, "roll", rules, die);
-  const psa = applyQuestPsa(state, next, rules.psaLimit ? psaSlots : 0, !!rules.psaRanking && !!rules.psaLimit);
+  const reward = questPresentReward(rules);
+  const psa = applyQuestPsa(state, next, reward.winnerCount ? psaSlots : 0, questRewardRanked(rules) && !!reward.winnerCount);
   const special = new Map<string, number>();
   for (const reward of next.lastTrace?.rewards ?? []) {
     if (reward.label !== "移動") special.set(reward.label, (special.get(reward.label) ?? 0) + reward.points);
   }
   const events = [...special].map(([label, points]) => `${label} ＋${points}`);
-  if (psa.newlyReserved) events.push("PSAチケット枠を確保");
-  else if (psa.collected) events.push("PSAのかけら ＋1");
-  if (state.psaReserved && !psa.reserved) events.push("PSAチケット枠が失効");
-  else if (psa.lost) events.push(`PSAのかけら ${psa.lost}個消滅`);
+  if (psa.newlyReserved) events.push("プレゼント枠を確保");
+  else if (psa.collected) events.push("プレゼントのかけら ＋1");
+  if (state.psaReserved && !psa.reserved) events.push("プレゼント枠が失効");
+  else if (psa.lost) events.push(`プレゼントのかけら ${psa.lost}個消滅`);
   if (next.pending?.kind === "branch") events.push("分かれ道へ");
   if (next.pending?.kind === "shortcut") events.push("星渡りの抜け道が開く");
   if (questStage(next.tileId) !== questStage(state.tileId)) events.push("次の舞台へ");

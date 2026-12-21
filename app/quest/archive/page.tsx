@@ -39,7 +39,7 @@ export default function QuestArchivesPage() {
       <p>過去の開催を選ぶと、星務報告書とランキングを見られます。</p>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <ul className={styles.ranking}>{data?.items.map(run => <li key={run.id}>
-        <strong>{run.title}</strong><span>終了 {formatJstDateTime(new Date(run.endsAt))} ／ 参加 {run.summary?.total ?? 0}人</span>
+        <strong>{run.title}</strong><span>終了 {formatJstDateTime(new Date(run.endsAt))} ／ 参加 {run.summary?.accounts ?? run.summary?.total ?? 0}人 ／ プレイ {run.summary?.plays ?? run.summary?.total ?? 0}枠</span>
         <button onClick={() => setSelected(run.id)}>この回の星務報告書を見る</button>
       </li>)}</ul>
       {busy && <p role="status">開催一覧を読み込んでいます…</p>}

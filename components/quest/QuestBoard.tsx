@@ -6,6 +6,7 @@ import { questBoard, questTile } from "@/functions/src/quest/engine";
 import { isQuestPsaTile } from "@/functions/src/quest/psa";
 import type { QuestPlayer, QuestRules, QuestStep } from "@/functions/src/quest/types";
 import styles from "./quest.module.css";
+import { questSlots } from "@/app/lib/quest";
 
 const kindNames: Record<string, string> = {
   normal: "道", start: "入口", star: "金の星", starflower: "星咲きの花",
@@ -16,8 +17,9 @@ function edge(from: { x: number; y: number }, to: { x: number; y: number }) {
   const length = Math.hypot(dx, dy);
   return { x1: from.x, y1: from.y * 1.5, x2: to.x - dx / length * 6, y2: to.y * 1.5 - dy / length * 6 };
 }
-export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children }: {
+export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children, slotId = 1 }: {
   player: QuestPlayer | null; version: QuestRules["boardVersion"]; frames?: QuestStep[]; psaAvailable?: boolean;
+  slotId?: number;
   tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
   overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
 }) {
@@ -33,6 +35,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
   const stage = board.stages[(previewStage ?? currentStage) - 1];
   const selectedTile = selected ? questTile(selected, version) : null;
   const pawn = position && Number(position[1]) === stage.id ? questTile(position, version) : null;
+  const identity = questSlots.find(slot => slot.id === slotId) ?? questSlots[0];
   return <section className={styles.panel} aria-label="クエストの盤面">
     <div className={styles.tabs} aria-label="表示する舞台">
       {board.stages.map(item => <button key={item.id} type="button" aria-pressed={stage.id === item.id}
@@ -72,7 +75,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
       {stage.tiles.map(tile => {
         const art = ["star", "return", "starflower"].includes(tile.kind) ? tile.kind : "normal";
         const fragment = psaAvailable && isQuestPsaTile(tile.id) && !player?.psaCollectedTiles?.includes(tile.id);
-        const label = `${kindNames[tile.kind] ?? tile.kind}${visited.has(tile.id) ? "、通過済み" : ""}${fragment ? "、PSAのかけら" : ""}`;
+        const label = `${kindNames[tile.kind] ?? tile.kind}${visited.has(tile.id) ? "、通過済み" : ""}${fragment ? "、プレゼントのかけら" : ""}`;
         return <button key={tile.id} type="button" className={styles.tile} data-kind={tile.kind} data-visited={visited.has(tile.id)} data-active={frame?.to === tile.id}
           style={{ left: `${tile.x}%`, top: `${tile.y}%` }} title={label} aria-label={label}
           aria-current={position === tile.id ? "location" : undefined} onClick={() => setSelected(tile.id)}>
@@ -86,7 +89,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
       {player?.pending?.kind === "shortcut" && stage.id === 1 && <Image className={styles.shortcutArt}
         src="/quest/tile-shortcut.png" alt="星渡りの抜け道が開きました" width={100} height={100} />}
       {pawn && <Image className={styles.pawn} data-moving={frame?.kind === "walk"} style={{ left: `${pawn.x}%`, top: `${pawn.y}%` }}
-        src="/quest/pawn-assistant.png" alt="あなたのコマ" width={100} height={100} />}
+        src={`/quest/${identity.file}`} alt={`あなたのコマ・${identity.id}枠目（${identity.color}）`} width={100} height={100} />}
       {tileReward && Number(tileReward.tileId[1]) === stage.id && (() => {
         const tile = questTile(tileReward.tileId, version);
         return <div key={tileReward.index} className={styles.tileReward} aria-hidden="true"
@@ -106,7 +109,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
     {selectedTile && <p className={styles.small}>
 {kindNames[selectedTile.kind] ?? selectedTile.kind}
       {selectedTile.effect?.starPoints ? ` · 止まると星ポイント＋${selectedTile.effect.starPoints}` : ""}
-      {psaAvailable && isQuestPsaTile(selectedTile.id) && !player?.psaCollectedTiles?.includes(selectedTile.id) ? " · 止まるとPSAのかけら＋１（このマスで１回限り）" : ""}
+      {psaAvailable && isQuestPsaTile(selectedTile.id) && !player?.psaCollectedTiles?.includes(selectedTile.id) ? " · 止まるとプレゼントのかけら＋１（このマスで１回限り）" : ""}
       {visited.has(selectedTile.id) ? " · 通過済み" : ""}</p>}
   </section>;
 }

@@ -1,5 +1,7 @@
 import type { QuestDraft, QuestFlag, QuestRules } from "./types";
 import { QUEST_LEVEL_LIMIT } from "./level";
+import { NANIKA_TIERS } from "../nanikaGachaTypes";
+import type { QuestPresentReward } from "./types";
 
 export class QuestInputError extends Error {}
 
@@ -21,6 +23,27 @@ export function questText(value: unknown, label: string, max = 200, empty = fals
   }
   return value.trim();
 }
+export function validateQuestPresentReward(raw: unknown): QuestPresentReward {
+  const data = questObject(raw, ["winnerCount", "selection", "benefit"]);
+  const winnerCount = questInteger(data.winnerCount, "プレゼントの当選人数", 0, 100000);
+  if (data.selection !== "fragment_rank") throw new QuestInputError("かけらの順位で配布してください");
+  if (winnerCount === 0 && data.benefit === undefined) return { winnerCount, selection: "fragment_rank" };
+  const benefit = questObject(data.benefit, ["kind", "tier", "name", "image"]);
+  if (benefit.kind === "nanika_right") {
+    questObject(benefit, ["kind", "tier"]);
+    const tier = NANIKA_TIERS.find(tier => tier.id === benefit.tier);
+    if (!tier) throw new QuestInputError("報酬のガチャを選択してください");
+    return { winnerCount, selection: "fragment_rank", benefit: { kind: "nanika_right", tier: tier.id } };
+  }
+  if (benefit.kind !== "shipping") throw new QuestInputError("報酬方式を選択してください");
+  questObject(benefit, ["kind", "name", "image"]);
+  const name = questText(benefit.name, "プレゼント名", 200);
+  const image = benefit.image === undefined ? undefined : questText(benefit.image, "プレゼント画像", 2000);
+  if (image && !((image.startsWith("/") && !image.startsWith("//")) || /^https:\/\//.test(image))) {
+    throw new QuestInputError("プレゼント画像URLが不正です");
+  }
+  return { winnerCount, selection: "fragment_rank", benefit: { kind: "shipping", name, ...(image ? { image } : {}) } };
+}
 export function validateQuestDraft(raw: unknown): QuestDraft {
   const d = questObject(raw, ["title", "description", "thumbnail", "startsAt", "endsAt", "publicFlags", "xAccountList", "accessCode", "rules"]);
   const startsAt = questInteger(d.startsAt, "開始日時", 0, 253402300799999);
@@ -37,13 +60,16 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
   const accessCode = questText(d.accessCode, "限定コード", 100, true);
   if ((!d.publicFlags.includes("public") || d.publicFlags.includes("limited")) && accessCode.length < 8) throw new QuestInputError("非公開・限定公開には8文字以上の専用コードが必要です");
   const r = questObject(d.rules, ["boardVersion", "maxTurns", "stepStarPoints", "levelPoints", "levelScore", "percentMax",
-    "percentDecimals", "middleMin", "upperMin", "topMinProgress", "topMinLevel", "distribution", "rescue", "psaLimit", "workCalendar", "psaRanking", "upperSeats", "lowerSeats"]);
+    "percentDecimals", "middleMin", "upperMin", "topMinProgress", "topMinLevel", "distribution", "rescue", "psaLimit", "workCalendar", "psaRanking", "upperSeats", "lowerSeats", "presentReward"]);
   if (r.boardVersion !== "quest-board-v2" && r.boardVersion !== "quest-board-v3") throw new QuestInputError("盤面を指定してください");
   const maxTurns = questInteger(r.maxTurns, "サイコロの使用上限", 1, 99);
   if (r.workCalendar !== undefined && (typeof r.workCalendar !== "boolean" || (r.workCalendar && maxTurns !== 14))) {
     throw new QuestInputError("星務カレンダーは14回開催で設定できます");
   }
-  if (r.psaRanking !== undefined && typeof r.psaRanking !== "boolean") throw new QuestInputError("PSAの配布方式を指定してください");
+  if (r.psaRanking !== undefined && typeof r.psaRanking !== "boolean") throw new QuestInputError("かけらの配布方式を指定してください");
+  const presentReward = r.presentReward === undefined ? undefined : validateQuestPresentReward(r.presentReward);
+  if (presentReward && ((r.psaLimit !== undefined && r.psaLimit !== presentReward.winnerCount) ||
+      (r.psaRanking !== undefined && r.psaRanking !== true))) throw new QuestInputError("新旧の報酬設定が一致しません");
   const distribution = questObject(r.distribution, ["mode", "releaseAt", "dailyStartHourJst", "intervalHours", "intervalCount"]);
   if (!["schedule", "daily", "interval", "admin"].includes(distribution.mode as string)) throw new QuestInputError("配布方式を選んでください");
   if (!Array.isArray(distribution.releaseAt) || distribution.releaseAt.length > maxTurns) throw new QuestInputError("配布日時は使用上限以内で指定してください");
@@ -66,10 +92,11 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
   const rules: QuestRules = {
     boardVersion: r.boardVersion, maxTurns,
     workCalendar: r.workCalendar === true,
-    psaRanking: r.psaRanking === true,
+    psaRanking: presentReward ? true : r.psaRanking === true,
+    ...(presentReward ? { presentReward } : {}),
     upperSeats: r.upperSeats === undefined ? 0 : questInteger(r.upperSeats, "アド以上の最低人数", 0, 100000),
     lowerSeats: r.lowerSeats === undefined ? 0 : questInteger(r.lowerSeats, "保証以下の最低人数", 0, 100000),
-    psaLimit: r.psaLimit === undefined ? 0 : questInteger(r.psaLimit, "PSAチケット上限", 0, 100000),
+    psaLimit: presentReward?.winnerCount ?? (r.psaLimit === undefined ? 0 : questInteger(r.psaLimit, "プレゼント枠の上限", 0, 100000)),
     stepStarPoints: questInteger(r.stepStarPoints, "1歩の星ポイント", 0, 100),
     levelPoints: questInteger(r.levelPoints, "レベル間隔", 1, 10000),
     levelScore: questInteger(r.levelScore, "レベル加点", 0, 100),

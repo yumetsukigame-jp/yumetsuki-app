@@ -1,0 +1,10 @@
+生成方式：組み込みimage_gen（imagegenスキル）。
+1枠目は既存public/quest/pawn-assistant.pngをそのまま利用。
+2枠目は既存コマを参照して緑へ編集。3枠目は生成した緑のコマを参照して赤へ編集。
+512px PNG/WebPは生成原本からサイズ・形式だけ変換。背景は不透明のまま。
+
+2枠目：
+Use case: identity-preserve. Edit target: the attached existing quest pawn icon. Make the SECOND play-slot variant of exactly this same chibi fantasy traveler. Change only the blue cloak and its blue hood lining, ribbons and hat star center accents to a clearly distinguishable rich emerald/teal GREEN. Keep all gold trim and gold star embroidery gold. Keep white/cream hat and tunic, same navy hair, same blue eyes, same face, exact same pose, backpack, rolled bedding, glowing lantern, boots, round gold pedestal, subject scale and framing. Preserve the original 512x512 square composition and dark vignette with warm gray glow background. No changes to facial identity or costume silhouette. No new objects, text, numbers or watermark. Finished matching game sprite/icon; do not crop edges. The palette is the only material change. Opaque background like reference.
+
+3枠目：
+Use case: identity-preserve. Edit target: this generated green quest pawn. Make THIRD play-slot variant by changing ONLY the emerald-green cloak, green hood lining, ribbons and the green center of the hat star to rich ruby/burgundy RED with subtle plum shading. All green cloth becomes clearly red, not pink. Keep gold trim and gold star embroidery gold. Keep cream/white hat and tunic, navy hair, blue eyes, face, pose, backpack, bedding roll, glowing lantern, boots, gold pedestal, dark vignette backdrop, scale, precise framing and square aspect ratio unchanged. Same character and visual quality; no redesign, no new objects, no text, no numbers, no watermark. Finished matching fantasy game pawn. Opaque backdrop like target.

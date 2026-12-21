@@ -6,9 +6,69 @@
     "neraiuchi-generation-prompts.txt",
     "branding/footer-generation-prompt.txt",
     "nanika-gacha/制作メモ.md",
-    "nanika-gacha/06-universe-generation-prompt.txt"
+    "nanika-gacha/06-universe-generation-prompt.txt",
+    "quest-multiplay/generation-prompts.txt"
   ],
   "assets": [
+    {
+      "id": "quest/pawn-slot-1-blue",
+      "file": "../public/quest/pawn-slot-1-blue.webp",
+      "sourceArtwork": "quest-multiplay/pawn-slot-1-blue.png",
+      "width": 512, "height": 512, "bytes": 48316,
+      "sha256": "6b40a9bc9c5bc63815ed20660ff7d663fbb103fa03575edf45af827a7c681cac",
+      "status": "implemented_not_deployed", "source": "supplied existing blue pawn, optimized WebP"
+    },
+    {
+      "id": "quest/pawn-slot-2-green",
+      "file": "../public/quest/pawn-slot-2-green.webp",
+      "sourceArtwork": "quest-multiplay/pawn-slot-2-green.png",
+      "width": 512, "height": 512, "bytes": 32484,
+      "sha256": "d4978a2c0f3a2a0b9aaff2f056dd99f7a58f0a74aaa4a4ca9e6e8df3de88ff10",
+      "status": "implemented_not_deployed", "source": "image_gen, supplied green pawn, optimized WebP"
+    },
+    {
+      "id": "quest/pawn-slot-3-ruby",
+      "file": "../public/quest/pawn-slot-3-ruby.webp",
+      "sourceArtwork": "quest-multiplay/pawn-slot-3-ruby.png",
+      "width": 512, "height": 512, "bytes": 31388,
+      "sha256": "226eb37854754b925201308cf6028b0d94622b4734e8a2e75548a409a4f65a29",
+      "status": "implemented_not_deployed", "source": "image_gen, supplied ruby pawn, optimized WebP"
+    },
+    {
+      "id": "quest/pawn-slot-1-blue-png",
+      "file": "quest-multiplay/pawn-slot-1-blue.png",
+      "width": 512, "height": 512, "bytes": 381170,
+      "sha256": "b6a15049ec66444c1156d84a88a2951c304cf5830abf394669056b71e9b3b9ce",
+      "status": "implemented_not_deployed", "source": "supplied existing blue pawn"
+    },
+    {
+      "id": "quest/pawn-slot-2-green-png",
+      "file": "quest-multiplay/pawn-slot-2-green.png",
+      "width": 512, "height": 512, "bytes": 355631,
+      "sha256": "97b0cda92711b239ad9c73e8b2c2ca9e3f3ff421452b39b1e281b30d31430881",
+      "status": "implemented_not_deployed", "source": "image_gen, supplied green pawn"
+    },
+    {
+      "id": "quest/pawn-slot-3-ruby-png",
+      "file": "quest-multiplay/pawn-slot-3-ruby.png",
+      "width": 512, "height": 512, "bytes": 340121,
+      "sha256": "fc90a7eb70ceefe3573ae86733f360593636243ff66278796826ad18b24117ec",
+      "status": "implemented_not_deployed", "source": "image_gen, supplied ruby pawn"
+    },
+    {
+      "id": "quest/pawn-slot-2-green-source",
+      "file": "quest-multiplay/source/pawn-slot-2-green-original.png",
+      "width": 1254, "height": 1254, "bytes": 1663275,
+      "sha256": "cc575934c19b2ec86b3134b5afadc116216a236db120853d53bae172212c039e",
+      "status": "implemented_not_deployed", "source": "image_gen, supplied generation original"
+    },
+    {
+      "id": "quest/pawn-slot-3-ruby-source",
+      "file": "quest-multiplay/source/pawn-slot-3-ruby-original.png",
+      "width": 1254, "height": 1254, "bytes": 1724051,
+      "sha256": "e5e6d61f0096395d7023ba77e4dbe8ce497bf6fdcbc1b3d5e26f93c67969e66f",
+      "status": "implemented_not_deployed", "source": "image_gen, supplied generation original"
+    },
     {
       "id": "thumbnails/nanika-gacha",
       "file": "../public/menu/thumbnails/nanika-gacha.webp",

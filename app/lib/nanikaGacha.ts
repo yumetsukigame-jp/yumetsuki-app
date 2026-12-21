@@ -6,6 +6,9 @@ export { NANIKA_TIERS, NANIKA_HOLD_MS } from "@/functions/src/nanikaGachaTypes";
 export type { NanikaImage, NanikaPrize, NanikaReceipt, NanikaRound, NanikaSlot, NanikaTier, NanikaRightHolder };
 
 type Api = {
+  adminGetUserNanikaRights: [{ uid: string }, { uid: string; items: { tier: NanikaTier; remainingRights: number }[] }];
+  adminGrantNanikaRight: [{ uid: string; tier: NanikaTier; requestId: string; confirmed: true; reason?: string },
+    { remainingRights: number; replay: boolean }];
   listNanikaGacha: [Record<string, never>, { items: NanikaSlot[]; serverNow: number; points?: number | null }];
   listNanikaGachaPrizes: [{ tier: NanikaTier; cursor?: string }, NanikaPage<NanikaPrize>];
   adminGetNanikaGacha: [Record<string, never>, { items: NanikaSlot[] }];

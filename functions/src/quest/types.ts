@@ -6,6 +6,7 @@ export type QuestRules = {
   workCalendar?: boolean;
   psaLimit?: number;
   psaRanking?: boolean;
+  presentReward?: QuestPresentReward;
   upperSeats?: number;
   lowerSeats?: number;
   stepStarPoints: number;
@@ -43,6 +44,7 @@ export type QuestState = {
   psaCollectedTiles?: string[];
   psaReserved?: boolean;
   psaTicketIssued?: boolean;
+  presentReward?: QuestIssuedReward;
   visitedPaths?: QuestStep[];
   lastTrace?: QuestTrace;
   tileId: string;
@@ -77,18 +79,28 @@ export type QuestPublicRun = Omit<QuestDraft, "xAccountList" | "accessCode"> & {
   adminReleased?: number;
   psaRemaining?: number;
   summary?: QuestSummary;
+  rewardSnapshot?: QuestPresentReward;
 };
 export type QuestPlayer = QuestState & {
+  slotId?: QuestSlotId; publicPlayId?: string;
   publicId: string; displayName: string; normalGranted: number; rescueGranted: number;
   bulkGranted?: number;
   result: QuestResult | null; eligibleAt: number; eligibility: QuestFlag[];
 };
 export type QuestProgress = {
+  slotId?: QuestSlotId; sharedFragments?: number;
   id: string; displayName: string; tileId: string; level: number; used: number; score: number; rank?: number;
 };
 export type QuestSummary = {
+  accounts?: number; plays?: number;
   total: number; groups: Record<QuestGroup, number>;
   completed: number; completedGroups: Record<QuestGroup, number>; stages: Record<string, number>;
+  presentRewards?: { selected: number; issued: number; pending: number; shortage: number };
+};
+export type QuestSlotId = 1 | 2 | 3;
+export type QuestSlotSummary = {
+  slotId: QuestSlotId; tileId: string; used: number; normalGranted: number;
+  psaFragments: number; result: QuestResult | null;
 };
 export type QuestAction = "roll" | "bridge" | "flower" | "shortcut-use" | "shortcut-skip" | "rescue";
 export type QuestSimulation = {
@@ -96,4 +108,12 @@ export type QuestSimulation = {
   groups: Record<QuestGroup, number>; stage3: number; stage4: number; shortcutOffered: number;
   rescued: number;
   psaTickets?: Record<QuestGroup, number>;
+  presentEligible?: Record<QuestGroup, number>;
 };
+import type { NanikaTier } from "../nanikaGachaTypes";
+
+export type QuestPresentBenefit = { kind: "nanika_right"; tier: NanikaTier } |
+  { kind: "shipping"; name: string; image?: string };
+export type QuestPresentReward = { winnerCount: number; selection: "fragment_rank"; benefit?: QuestPresentBenefit };
+export type QuestIssuedReward = { benefit: QuestPresentBenefit; status: "issued" | "claimed" | "pending";
+  requestId?: string };

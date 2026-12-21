@@ -43,6 +43,20 @@
 .rescueMarker { position: absolute; left: 35%; top: 68%; max-width: 40%; color: #fff7cf; background: #302f55ed; border: 1px dashed #ded4a3; border-radius: 10px; padding: 4px 7px; font-size: .7rem; }
 .rescueOpen { box-shadow: 0 0 18px #f4df82; border-style: solid; background: #664c16; }
 .tabs { display: flex; flex-wrap: wrap; justify-content: center; }
+.slotSummary { margin-block: 10px; padding: 10px; }
+.singleSlotSummary { background: #fff; border: 1px solid #d5dced; border-radius: 12px; }
+.page .singleSlotSummary { padding: 4px 10px; margin-block: 6px; }
+.page .slotSummary h2 { font-size: 1rem; margin: 4px 0 8px; }
+.page .slotSummary p { margin: 6px 0; line-height: 1.5; }
+.page .singleSlotSummary h2 { margin: 2px 0; }
+.page .singleSlotSummary p { margin: 2px 0; }
+.slotCurrent { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; font-size: .85rem; }
+.slotTabs { display: flex; gap: 6px; }
+.page .slotTabs button { flex: 1; min-width: 0; margin: 0; padding: 10px 4px; font-size: .9rem; border-width: 2px; }
+.page .slotTabs [data-slot="1"] { border-color: #2857a1; color: #183e78; }
+.page .slotTabs [data-slot="2"] { border-color: #247353; color: #18553c; }
+.page .slotTabs [data-slot="3"] { border-color: #a33551; color: #7a2238; }
+.page .slotTabs [aria-selected="true"] { background: #e8eefb; box-shadow: 0 0 0 2px #fff, 0 0 0 4px #344f8b; font-weight: 800; }
 .page .tabs button { padding: 8px; font-size: .85rem; flex: 1; margin: 3px; white-space: nowrap; }
 .dice { display: block; margin: 15px auto 8px; width: 80px; height: 80px; border-radius: 20px; background: #334572; box-shadow: 0 4px 18px #243a6b30; color: #fff0aa; font-size: 2.5rem; text-align: center; line-height: 80px; }
 .rolling { animation: roll .5s linear infinite; }

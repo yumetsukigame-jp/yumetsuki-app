@@ -1,0 +1,20 @@
+.page { max-width: 960px; margin: 0 auto; padding: 20px; color: #0f172a; background: #f8fafc; border-radius: 12px; }
+.card, .dialog { background: #fff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 12px; padding: 16px; overflow-wrap: anywhere; }
+.card { margin-top: 16px; min-width: 0; }
+.card h2, .dialog h2 { font-size: 1.2rem; font-weight: 700; margin-bottom: 12px; }
+.muted { color: #475569; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.button, .primary, .danger, .page button, .dialog button { min-height: 44px; padding: 8px 12px; border: 1px solid #2563eb; border-radius: 6px; background: #eff6ff; color: #1d4ed8; font-weight: 700; cursor: pointer; text-decoration: none; }
+.primary, .page .primary, .card .primary, .dialog .primary { background: #1d4ed8; color: #fff; }
+.danger, .page .danger { color: #b91c1c; border-color: #dc2626; background: #fef2f2; }
+.page button:disabled, .card button:disabled, .dialog button:disabled { opacity: .55; cursor: not-allowed; }
+.page :is(button, a, input, select, textarea):focus-visible, .dialog :is(button, input, textarea):focus-visible, .button:focus-visible, .primary:focus-visible { outline: 3px solid #2563eb; outline-offset: 3px; }
+.form { display: grid; gap: 12px; }
+.form label { display: grid; gap: 6px; font-weight: 600; }
+.form :is(input:not([type="checkbox"]), select, textarea), .page :is(input:not([type="checkbox"]), select, textarea) { min-height: 44px; max-width: 100%; width: 100%; padding: 8px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #0f172a; }
+.form .check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.dialog { width: min(92vw, 520px); max-height: 85svh; overflow: auto; margin: auto; }
+.dialog::backdrop { background: rgb(15 23 42 / .5); }
+.error { color: #b91c1c; }
+.rights { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; margin: 12px 0; }
+@media (max-width: 375px) { .page { padding: 12px; } .card { padding: 12px; } }

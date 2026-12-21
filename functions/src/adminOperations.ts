@@ -3,6 +3,8 @@ import * as functions from "firebase-functions/v1";
 import { createHash } from "node:crypto";
 import { FieldPath, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { restoreNanikaShippingPlan } from "./nanikaGacha";
+import { grantNanikaRightPlan, nanikaRightCount } from "./nanikaGachaRights";
+import { NANIKA_TIERS } from "./nanikaGachaTypes";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore();
@@ -68,6 +70,42 @@ export const adminEditUserPoints = callable(async (raw, actor) => {
   });
 });
 
+export const adminGetUserNanikaRights = callable(async raw => {
+  const data = input(raw, ["uid"]), uid = id(data.uid);
+  const [user, rights] = await Promise.all([db.doc(`users/${uid}`).get(), db.doc(`nanikaGachaRights/${uid}`).get()]);
+  if (!user.exists) fail("ユーザーが見つかりません", "not-found");
+  return { uid, items: NANIKA_TIERS.map(tier => ({ tier: tier.id, remainingRights: nanikaRightCount(rights, tier.id) })) };
+});
+
+export const adminGrantNanikaRight = callable(async (raw, actor) => {
+  const data = input(raw, ["uid", "tier", "requestId", "confirmed", "reason"]);
+  const uid = id(data.uid), requestId = id(data.requestId);
+  const tier = NANIKA_TIERS.find(tier => tier.id === data.tier)?.id;
+  if (!tier || data.confirmed !== true) fail("ガチャと1回分の付与を確認してください", "invalid-argument");
+  if (data.reason !== undefined && (typeof data.reason !== "string" || data.reason.trim().length > 200 || /[<>]/.test(data.reason))) {
+    fail("付与理由は200文字以内にしてください", "invalid-argument");
+  }
+  const reason = typeof data.reason === "string" ? data.reason.trim() : "";
+  const receiptRef = db.collection("adminNanikaRightGrants").doc(createHash("sha256").update(`${actor}\0${requestId}`).digest("hex"));
+  return db.runTransaction(async tx => {
+    const [receipt, user, rights] = await Promise.all([tx.get(receiptRef), tx.get(db.doc(`users/${uid}`)),
+      tx.get(db.doc(`nanikaGachaRights/${uid}`))]);
+    if (receipt.exists) {
+      if (receipt.get("uid") !== uid || receipt.get("tier") !== tier || receipt.get("reason") !== reason) fail("同じ対象・ガチャ・理由で再試行してください", "already-exists");
+      return { remainingRights: receipt.get("remainingRights"), replay: true };
+    }
+    if (!user.exists) fail("ユーザーが見つかりません", "not-found");
+    const previousRights = nanikaRightCount(rights, tier), grant = await grantNanikaRightPlan(tx, uid, tier);
+    const remainingRights = previousRights + 1;
+    const record = { actorUid: actor, uid, tier, count: 1, requestId, reason, previousRights, remainingRights,
+      source: "admin-grant", createdAt: Timestamp.now() };
+    grant();
+    tx.create(receiptRef, record);
+    tx.create(db.collection("nanikaGachaAudit").doc(`admin_right_${receiptRef.id}`), record);
+    return { remainingRights, replay: false };
+  });
+});
+
 async function shippingState(tx: Tx, data: Record<string, unknown>) {
   const documentId = id(data.id);
   const collection = ({ pending: "shippingPending", done: "shippingDone", legacy: "selectedRewards", history: "shippingHistory" } as Record<string, string>)[String(data.source)];
@@ -112,7 +150,7 @@ export const adminCancelShipping = callable(async (raw, actor) => {
     const adjustable = imageId || record!.source === "nanika-gacha" || record!.source === "neraiuchi" ||
       requestId.startsWith("gacha_") || String(record!.name).includes("（ガチャ）");
     const fixedCost = redemption.exists ? points(redemption.get("cost")) : points(record!.cost);
-    if ((!adjustable || redemption.exists) && refund !== fixedCost) fail("通常の商品交換は消費したポイント数で返還してください");
+    if ((record!.source === "quest" && refund !== 0) || ((!adjustable || redemption.exists) && refund !== fixedCost)) fail("通常の商品交換は消費したポイント数で返還してください");
     if (redemption.exists && (redemption.get("uid") !== uid || redemption.get("rewardId") !== record!.rewardId)) fail("商品交換の記録が一致しません");
     let restore: (() => void) | null = null;
     let stockRestored = false;
@@ -200,10 +238,25 @@ export const adminGetPointHistory = callable(async raw => {
   const codeDocs = codes.length ? await db.getAll(...codes.map(code => db.collection("validCodes").doc(code))) : [];
   const types = new Map(codeDocs.map(doc => [doc.id, doc.get("type")]));
   const last = selected[selected.length - 1];
+  const nonnegative = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const targetDate = (doc: FirebaseFirestore.DocumentSnapshot) => {
+    const value = doc.get("date") ?? doc.get("targetDate");
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    return doc.id.startsWith("nibuichi-backfill-") ? doc.id.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? null : null;
+  };
+  const nibuichi = (doc: FirebaseFirestore.DocumentSnapshot) => doc.get("source") === "nibuichi" || doc.get("type") === "nibuichi";
+  const dates = [...new Set(selected.filter(nibuichi).map(targetDate).filter((date): date is string => date !== null))];
+  const daily = dates.length ? await db.getAll(...dates.map(date => db.doc(`nibuichi_daily/${date}/predictions/${uid}`))) : [];
+  const allocations = new Map(dates.map((date, index) => [date, daily[index]]));
   return { items: selected.map(doc => ({
     id: doc.id, added: typeof doc.get("added") === "number" ? doc.get("added") : 0, createdAt: date(doc.get("createdAt")),
-    source: doc.get("source") ?? null, code: doc.get("code") ?? null, type: doc.get("type") ?? types.get(doc.get("code")) ?? null,
+    source: doc.get("source") ?? (nibuichi(doc) ? "nibuichi" : null), code: doc.get("code") ?? null, type: doc.get("type") ?? types.get(doc.get("code")) ?? null,
     reason: doc.get("reason") ?? null, pointsAfter: doc.get("pointsAfter") ?? null,
+    ...(nibuichi(doc) ? { date: targetDate(doc),
+      totalRewardPoints: nonnegative(doc.get("totalRewardPoints")) ?? nonnegative(allocations.get(targetDate(doc) ?? "")?.get("rewardPoints")),
+      winnerCount: nonnegative(doc.get("winnerCount")),
+      allocatedPoints: nonnegative(doc.get("allocatedPoints")) ?? nonnegative(allocations.get(targetDate(doc) ?? "")?.get("perUserReward")),
+      processingKind: ["normal", "backfill", "correction"].includes(doc.get("processingKind")) ? doc.get("processingKind") : null } : {}),
   })), nextCursor: last && (documents.length > 50 || pages.some(page => page.size === 51))
     ? { seconds: last.get("createdAt").seconds, nanoseconds: last.get("createdAt").nanoseconds, id: last.id } : null };
 });

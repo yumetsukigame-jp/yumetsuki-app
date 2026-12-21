@@ -13,6 +13,8 @@ import { GACHA_EVENT_FOLDER, GACHA_REGULAR_FOLDER, LEGACY_GACHA_FOLDER } from "@
 import type { QuestDraft, QuestFlag, QuestPublicRun, QuestRules, QuestSimulation } from "@/functions/src/quest/types";
 import { QUEST_MENU_LABELS, type QuestMenuAccess, type QuestMenuMode } from "@/functions/src/quest/menu";
 import { QUEST_LEVEL_LIMIT } from "@/functions/src/quest/level";
+import { NANIKA_TIERS, type NanikaTier } from "@/functions/src/nanikaGachaTypes";
+import { questRewardLabel, questPresentReward } from "@/functions/src/quest/rewards";
 import styles from "@/components/quest/quest.module.css";
 
 const numericFields = {
@@ -56,7 +58,7 @@ function numberValue(value: string, label: string) {
   return Number(value);
 }
 function newForm() {
-  return { maxTurns: "14", workCalendar: true, psaRanking: true, upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
+  return { maxTurns: "14", workCalendar: true, psaRanking: true, rewardKind: "" as "" | "legacy" | "nanika_right" | "shipping", rewardTier: "" as "" | NanikaTier, rewardName: "", rewardImage: "", upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
     flags: ["public"] as QuestFlag[], xText: "", accessCode: "",
     numbers: Object.fromEntries(Object.entries(recommendedNumbers).map(([key, value]) => [key, String(value)])) as Record<Numeric, string>,
     distribution: "" as "" | QuestRules["distribution"]["mode"], releaseAt: Array<string>(99).fill(""), dailyHour: "", intervalHours: "24", intervalCount: "1",
@@ -66,7 +68,12 @@ function newForm() {
 type Form = ReturnType<typeof newForm>;
 function fromRun(run: AdminRun): Form {
   const r = run.rules;
-  return { maxTurns: String(r.maxTurns), workCalendar: r.workCalendar ?? false, psaRanking: r.psaRanking ?? false, upperSeats: String(r.upperSeats ?? 0), lowerSeats: String(r.lowerSeats ?? 0), psaLimit: String(r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
+  const benefit = r.presentReward?.benefit;
+  return { rewardKind: r.presentReward ? benefit?.kind ?? "" : "legacy",
+    rewardTier: benefit?.kind === "nanika_right" ? benefit.tier : "",
+    rewardName: benefit?.kind === "shipping" ? benefit.name : "",
+    rewardImage: benefit?.kind === "shipping" ? benefit.image ?? "" : "",
+    maxTurns: String(r.maxTurns), workCalendar: r.workCalendar ?? false, psaRanking: r.psaRanking ?? false, upperSeats: String(r.upperSeats ?? 0), lowerSeats: String(r.lowerSeats ?? 0), psaLimit: String(r.presentReward?.winnerCount ?? r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
     startsAt: localJst(run.startsAt), endsAt: localJst(run.endsAt), flags: run.publicFlags,
     xText: run.xAccountList.join("\n"), accessCode: "",
     numbers: Object.fromEntries(Object.keys(numericFields).map(key => [key, String(r[key as Numeric])])) as Record<Numeric, string>,
@@ -96,10 +103,20 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
       fromTurn: numberValue(form.rescueFrom, "救済を使える使用回数"), belowScore: numberValue(form.rescueBelow, "救済対象の評価点上限"),
       maxGrants: numberValue(form.rescueMax, "救済付与上限"), simulationRate: form.rescueRate.trim() ? numberValue(form.rescueRate, "試算時の救済保有率") / 100 : 0,
       simulationTurn: Math.min(maxTurns, form.rescueTurn.trim() ? numberValue(form.rescueTurn, "試算時の救済使用回") : maxTurns) };
+  const winnerCount = numberValue(form.psaLimit, "プレゼントの当選人数");
+  const legacy = form.rewardKind === "legacy";
+  if (!legacy && winnerCount > 0 && (!form.rewardKind || (form.rewardKind === "nanika_right" && !form.rewardTier) ||
+      (form.rewardKind === "shipping" && !form.rewardName.trim()))) throw new Error("報酬方式と対象ガチャ・プレゼント名を設定してください");
+  const presentReward: QuestRules["presentReward"] = { winnerCount, selection: "fragment_rank",
+    ...(form.rewardKind === "nanika_right" && form.rewardTier ? { benefit: { kind: "nanika_right", tier: form.rewardTier } } :
+      form.rewardKind === "shipping" ? { benefit: { kind: "shipping", name: form.rewardName.trim(),
+        ...(form.rewardImage.trim() ? { image: form.rewardImage.trim() } : {}) } } : {}) };
   return { title: form.title, description: form.description, thumbnail: form.thumbnail,
     startsAt: parseJstDateTime(form.startsAt).getTime(), endsAt: parseJstDateTime(form.endsAt).getTime(),
     publicFlags: form.flags, xAccountList: form.xText.split(/\r?\n/).map(line => line.trim()).filter(Boolean), accessCode: form.accessCode,
-    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: numberValue(form.psaLimit, "PSAチケット上限"), psaRanking: form.psaRanking, upperSeats: numberValue(form.upperSeats, "アド以上の最低人数"), lowerSeats: numberValue(form.lowerSeats, "保証以下の最低人数"), ...numbers, distribution, rescue } };
+    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: winnerCount,
+      psaRanking: legacy ? form.psaRanking : true, ...(!legacy ? { presentReward } : {}),
+      upperSeats: numberValue(form.upperSeats, "アド以上の最低人数"), lowerSeats: numberValue(form.lowerSeats, "保証以下の最低人数"), ...numbers, distribution, rescue } };
 }
 export default function QuestAdminPage() {
   const [form, setForm] = useState(newForm);
@@ -110,7 +127,7 @@ export default function QuestAdminPage() {
   const [error, setError] = useState(""), [status, setStatus] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [grant, setGrant] = useState({ uid: "", grantId: "", kind: "normal", count: "", reason: "" });
+  const [grant, setGrant] = useState({ uid: "", slotId: "1", grantId: "", kind: "normal", count: "", reason: "" });
   const [bulk, setBulk] = useState({ count: "1", reason: "通常サイコロの全体配布" });
   const [pendingBulk, setPendingBulk] = useState<BulkRequest | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DeleteRequest | null>(null);
@@ -292,12 +309,26 @@ export default function QuestAdminPage() {
         {(!form.flags.includes("public") || form.flags.includes("limited")) && <label>この回の専用コード（８文字以上）<input type="password" autoComplete="new-password" required minLength={8} maxLength={100}
           value={form.accessCode} onChange={event => change("accessCode", event.target.value)} /></label>}
         {form.flags.includes("x_account_match") && <label>対象Xアカウント一覧（１行１アカウント、@を含む）<textarea required value={form.xText} onChange={event => change("xText", event.target.value)} /></label>}
+        {form.flags.includes("x_account_match") && <p className={styles.small}>一致する行数がプレイ権です。1行＝1枠、2行＝2枠、3行以上＝3枠。同じ行の複数ハンドルは1枠分。重複する行を削除しないでください。</p>}
         <h3>通常サイコロの配布（救済とは別）</h3>
-        <label>何かのPSAガチャ チケット上限（０で無効）
+        <h3>プレゼントのかけらの追加報酬</h3>
+        <label>プレゼントの当選人数（０で無効）
           <input type="number" min={0} max={100000} required value={form.psaLimit}
             onChange={event => change("psaLimit", event.target.value)} />
         </label>
-        {!form.psaRanking && <p className={styles.small}>かけら５個で１人１枠。第４ステージ到達で失効します。枠が上限に達した後は、失効してもかけらの出現を再開しません。有効な枠だけを開催確定時にPSAガチャ権利として付与します。</p>}
+        <label>プレゼントの報酬方式<select aria-label="プレゼントの報酬方式" value={form.rewardKind} onChange={event => change("rewardKind", event.target.value as Form["rewardKind"])}>
+          <option value="">報酬未設定（人数０で無効）</option>
+          {selected && !selected.rules.presentReward && <option value="legacy">既存開催の配布方式を保持</option>}
+          <option value="nanika_right">何かのガチャの当選権利</option><option value="shipping">発送プレゼント</option>
+        </select></label>
+        {form.rewardKind === "nanika_right" && <label>対象ガチャ<select required={Number(form.psaLimit) > 0} value={form.rewardTier} onChange={event => change("rewardTier", event.target.value as Form["rewardTier"])}>
+          <option value="">ガチャを選択してください</option>
+          {NANIKA_TIERS.map(tier => <option key={tier.id} value={tier.id}>{tier.label}</option>)}
+        </select></label>}
+        {form.rewardKind === "shipping" && <>
+          <label>プレゼント名<input required maxLength={200} value={form.rewardName} onChange={event => change("rewardName", event.target.value)} /></label>
+          <label>プレゼント画像URL（任意）<input maxLength={2000} value={form.rewardImage} onChange={event => change("rewardImage", event.target.value)} /></label>
+        </>}
         {Number(form.maxTurns) === 14 && <label className={styles.check}>
           <input type="checkbox" checked={form.workCalendar} onChange={event => change("workCalendar", event.target.checked)} />
           星務カレンダーを使う（火曜の歩数減・木曜と土曜の星手当）
@@ -305,16 +336,18 @@ export default function QuestAdminPage() {
         {Number(form.maxTurns) === 14 && <p className={styles.small}>
           曜日は実際の日付ではなく使用回数で進みます。第１週火曜だけ出目を半分に切り上げ、両週の木曜は星マス着地時に＋１、土曜は実際に歩いた１歩ごとに星＋１。金曜・日曜は演出のみです。
         </p>}
-        <label className={styles.check}><input type="checkbox" checked={form.psaRanking}
-          onChange={event => change("psaRanking", event.target.checked)} />PSAはかけらの順位で配布</label>
-        {form.psaRanking && <p className={styles.small}>かけら１個以上を集め、第４ステージに到達せずに終えた方から獲得数順で設定人数に付与します。同数は固定順です。</p>}
+        {form.rewardKind === "legacy" ? <>
+          <label className={styles.check}><input type="checkbox" checked={form.psaRanking}
+            onChange={event => change("psaRanking", event.target.checked)} />プレゼントのかけらの順位で配布</label>
+          {!form.psaRanking && <p className={styles.small}>旧開催の先着制を保持します。かけら５個で１人１枠、第４ステージで失効。有効な枠に何かのガチャ（なにか）の当選権利を付与します。</p>}
+        </> : <p className={styles.small}>プレゼントのかけら１個以上、第４ステージ未到達の適格者から上位{form.psaLimit || "0"}人。同数は固定順。人数不足時は全適格者に1人1回／1点を付与します。評価の最低人数とは別です。</p>}
         <div className={styles.fields}>
           <label>アド以上の最低人数<input type="number" min={0} max={100000} required value={form.upperSeats}
             onChange={event => change("upperSeats", event.target.value)} /></label>
           <label>保証以下の最低人数<input type="number" min={0} max={100000} required value={form.lowerSeats}
             onChange={event => change("lowerSeats", event.target.value)} /></label>
         </div>
-        <p className={styles.small}>点数による評価を基準に、不足分だけ補います。アド以上には爆アドも含み、設定人数は上限ではありません。保証が不足した場合は低い点数から保証へ変更しますが、爆アドとアド以上の最低人数は守ります。人数不足時はアド以上を優先し、保証の最低人数は小径より優先します。両方０なら従来どおりです。</p>
+        <p className={styles.small}>プレイ枠ごとの点数による評価を基準に、不足分だけ補います。設定人数の単位はプレイ枠数で、アカウント共通のかけら順位とは別です。アド以上には爆アドも含み、設定人数は上限ではありません。保証が不足した場合は低い点数から保証へ変更しますが、爆アドとアド以上の最低人数は守ります。人数不足時はアド以上を優先し、保証の最低人数は小径より優先します。両方０なら従来どおりです。</p>
         <label>サイコロの使用上限<input type="number" min={1} max={99} required value={form.maxTurns}
           onChange={event => change("maxTurns",event.target.value)} /></label>
         <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>
@@ -374,9 +407,9 @@ export default function QuestAdminPage() {
         setConfirmed(false); setStatus("各２万件、６条件の試算を保存しました。");
       })}>保存した設定で分布を試算する</button>
       <p className={styles.small}>目標：最上位２%以下／上位約８%／中間約50%／下位約40%。</p>
-      {!!selected.rules.psaLimit && !selected.rules.psaRanking && <p className={styles.small}>PSA５個達成率は、下位・中間の参加者のうち塔へ到達せず枠を確保して終える割合です。全員が14回使用する標準設定で約20%が目安です。開催全体の上限による先着締切は含みません。</p>}
+      {!!selected.rules.psaLimit && !selected.rules.psaRanking && <p className={styles.small}>かけら５個達成率は、下位・中間の参加者のうち塔へ到達せず枠を確保して終える割合です。全員が14回使用する標準設定で約20%が目安です。開催全体の上限による先着締切は含みません。</p>}
       {!!(selected.rules.upperSeats || selected.rules.lowerSeats) && <p>試算の４分類は評価点の目安です。最低人数の不足分は、実際の参加者の評価と順位で補います。</p>}
-      {selected.simulation && <div className={styles.report}><table><thead><tr><th>分岐／抜け道</th>{Object.values(questGroups).map(label => <th key={label}>{label}</th>)}<th>庭到達</th><th>塔到達</th><th>救済使用</th>{!!selected.rules.psaLimit && !selected.rules.psaRanking && <th>PSA５個達成（下位・中間）</th>}</tr></thead><tbody>
+      {selected.simulation && <div className={styles.report}><table><thead><tr><th>分岐／抜け道</th>{Object.values(questGroups).map(label => <th key={label}>{label}</th>)}<th>庭到達</th><th>塔到達</th><th>救済使用</th>{!!selected.rules.psaLimit && !selected.rules.psaRanking && <th>かけら５個達成（下位・中間）</th>}</tr></thead><tbody>
         {selected.simulation.map(result => <tr key={`${result.policy}-${result.shortcutUse}`}><th>{{ bridge: "橋", flower: "花壇", mixed: "各50%" }[result.policy]}／{result.shortcutUse ? "使用" : "見送り"}</th>
           {(["top", "upper", "middle", "lower"] as const).map(group => <td key={group}>{(result.groups[group] / result.trials * 100).toFixed(2)}%</td>)}
           <td>{(result.stage3 / result.trials * 100).toFixed(2)}%</td><td>{(result.stage4 / result.trials * 100).toFixed(2)}%</td><td>{(result.rescued / result.trials * 100).toFixed(2)}%</td>
@@ -384,8 +417,14 @@ export default function QuestAdminPage() {
             ? ((result.psaTickets.lower + result.psaTickets.middle) / (result.groups.lower + result.groups.middle) * 100).toFixed(2) + "%" : "—"}</td>}
         </tr>)}</tbody></table></div>}
       {selected.simulation?.some(result => result.groups.top / result.trials > .02) && <p className={styles.notice}>最上位２%を超える方針があります。境界と救済条件を再確認してください。</p>}
+      {selected.simulation?.some(result => result.presentEligible) && <p className={styles.small}>
+        かけらの適格者の試算：{selected.simulation.filter(result => result.presentEligible).map(result =>
+          `${{ bridge: "橋", flower: "花壇", mixed: "各50%" }[result.policy]}／抜け道${result.shortcutUse ? "使用" : "見送り"} ${((Object.values(result.presentEligible!).reduce((a, b) => a + b, 0)) / result.trials * 100).toFixed(2)}%`).join("、")}。
+        実際の当選人数は実参加者のかけら順位で決まります。
+      </p>}
       </details>
-      <label className={styles.check}><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />参加対象・配布・救済・評価境界を確認しました</label>
+      <p>追加報酬：上位{questPresentReward(selected.rules).winnerCount}人 ／ {questRewardLabel(questPresentReward(selected.rules).benefit)}。かけら1個以上・第4ステージ未到達、同数は固定順。</p>
+      <label className={styles.check}><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />参加対象・配布・報酬人数と方式・救済・評価境界を確認しました</label>
       {publishBlockers.length > 0 && <div className={styles.notice} aria-live="polite">
         <strong>公開ボタンが無効になっている理由</strong>
         <ul>{publishBlockers.map(message => <li key={message}>{message}</li>)}</ul>
@@ -401,7 +440,7 @@ export default function QuestAdminPage() {
       <h2>通常サイコロの全体配布</h2>
       {selected.rules.distribution.mode === "admin" ? <>
         <p>全体への配布済み累計：{selected.adminReleased ?? 0}／{selected.rules.maxTurns}個</p>
-        <p className={styles.small}>途中参加者にも同じ配布済み分を渡します。個別分との合計は開催の上限までです。</p>
+        <p className={styles.small}>全アカウントの各許可枠へ同じ配布済み分を独立して渡します。途中参加・追加枠も受け取れます。個別分との合計は1枠につき開催の上限までです。</p>
         <form className={styles.form} onSubmit={event => { event.preventDefault(); void releaseBulkDice(); }}>
           <label>今回全体へ配る個数<input type="number" required min={1} max={currentBulk ? selected.rules.maxTurns : Math.max(1, selected.rules.maxTurns - (selected.adminReleased ?? 0))}
             readOnly={!!currentBulk} value={bulk.count} onChange={event => setBulk({ ...bulk, count: event.target.value })} /></label>
@@ -416,12 +455,16 @@ export default function QuestAdminPage() {
       {selected.state === "published" && <details>
       <summary>個別付与</summary>
       <h2>通常サイコロ・救済の個別付与</h2>
-      <p className={styles.small}>参加済みの利用者が対象です。再送時は同じ付与IDを使ってください。</p>
+      <p className={styles.small}>参加済みの利用者の指定枠だけが対象です。未指定の旧操作は1枠目。再送時は同じ対象枠・付与IDを使ってください。</p>
       <form className={styles.form} onSubmit={event => { event.preventDefault(); void work(async () => {
-        const result = await questCall<{ granted: boolean }>("grantQuest", { runId: selected.id, ...grant, count: numberValue(grant.count, "付与数") });
+        const result = await questCall<{ granted: boolean }>("grantQuest", { runId: selected.id, ...grant,
+          slotId: numberValue(grant.slotId, "付与先の枠"), count: numberValue(grant.count, "付与数") });
         setStatus(result.granted ? "付与を保存しました。" : "この付与IDは反映済みです。");
       }); }}>
         <label>利用者UID<input required value={grant.uid} onChange={event => setGrant({ ...grant, uid: event.target.value })} /></label>
+        <label>付与先の枠<select aria-label="付与先の枠" value={grant.slotId} onChange={event => setGrant({ ...grant, slotId: event.target.value })}>
+          <option value="1">1枠目（青）</option><option value="2">2枠目（緑）</option><option value="3">3枠目（赤）</option>
+        </select></label>
         <label>種別<select value={grant.kind} onChange={event => setGrant({ ...grant, kind: event.target.value })}><option value="normal">通常サイコロ</option><option value="rescue">救済権利</option></select></label>
         <label>付与数<input type="number" required min={1} max={grant.kind === "rescue" ? selected.rules.rescue.maxGrants : selected.rules.maxTurns} value={grant.count} onChange={event => setGrant({ ...grant, count: event.target.value })} /></label>
         <label>付与理由<input required maxLength={500} value={grant.reason} onChange={event => setGrant({ ...grant, reason: event.target.value })} /></label>
@@ -441,7 +484,8 @@ export default function QuestAdminPage() {
           await refreshSelected(selected.id); setStatus(result.complete ? "全員の結果を確定し、アーカイブへ移しました。" : "100人分を確定しました。もう一度押すと次のページから再開します。");
         });
       }}>{selected.state === "settling" ? "集計を続きから再開" : "進行を停止して結果を集計"}</button></>}
-      {selected.summary && <p>全参加者 {selected.summary.total}人 ／ {selected.rules.maxTurns}回使用 {selected.summary.completed}人。結果は利用者アーカイブで確認できます。</p>}
+      {selected.summary && <p>参加アカウント {selected.summary.accounts ?? selected.summary.total}人 ／ 全プレイ {selected.summary.plays ?? selected.summary.total}枠 ／ {selected.rules.maxTurns}回使用 {selected.summary.completed}枠。結果は枠ごとに利用者アーカイブで確認できます。</p>}
+      {selected.summary?.presentRewards && <p>プレゼント：選抜 {selected.summary.presentRewards.selected}人 ／ 発行済み {selected.summary.presentRewards.issued}人 ／ 対応待ち {selected.summary.presentRewards.pending}人 ／ 適格者不足 {selected.summary.presentRewards.shortage}人。対応待ちの当選者を別順位へ差し替えません。</p>}
     </section>}
     <details id="quest-menu" className={styles.panel}>
       <summary>トップメニューの公開範囲</summary>

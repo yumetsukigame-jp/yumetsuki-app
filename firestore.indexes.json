@@ -1,6 +1,30 @@
 {
   "indexes": [
     {
+      "collectionGroup": "players",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "psaFragments", "order": "DESCENDING" },
+        { "fieldPath": "__name__", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "settlementPlays",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "score", "order": "DESCENDING" },
+        { "fieldPath": "selectionId", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "settlementPlays",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "score", "order": "ASCENDING" },
+        { "fieldPath": "selectionId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "pointHistory",
       "queryScope": "COLLECTION",
       "fields": [

@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
+const { NANIKA_TIERS } = require("../functions/lib/nanikaGachaTypes");
 const base = process.env.ADMIN_SHIPPING_TEST_URL || "http://127.0.0.1:3227";
 if (new URL(base).hostname !== "127.0.0.1") throw Error("Only loopback tests are allowed");
 const apiKey = fs.readFileSync(path.join(__dirname, "../firebase.ts"), "utf8").match(/apiKey: "([^"]+)"/)[1];
@@ -18,12 +19,12 @@ async function run() {
   for (const [name, engine] of [["chromium", chromium], ["webkit", webkit]]) {
     const browser = await engine.launch();
     try {
-      for (const width of [360, 390]) {
+      for (const width of [320, 375]) {
         const context = await browser.newContext({ viewport: { width, height: 900 } });
         try {
           await context.addInitScript(({ apiKey, uid, recipient, token }) => {
             sessionStorage.setItem("home-user", JSON.stringify({ uid, nickname: "画面確認", points: 100, totalLoginDays: 1 }));
-            window.mockAdminUser = { points: 100, displayName: "当選者", email: "recipient@example.invalid", xAccountConfirmed: true };
+            window.mockAdminUser = { points: 100, displayName: "当選者", email: "recipient@example.invalid", xAccount: "@recipient", xAccountConfirmed: true };
             window.mockAdminShipping = {
               shippingPending: [
                 { id: "normal-request", requestId: "normal-request", uid: recipient, rewardId: "fixture", name: "通常商品",
@@ -35,7 +36,8 @@ async function run() {
             };
             window.mockAdminGetDocs = async reference => {
               const collection = reference.path || reference._query.path.canonicalString();
-              return { docs: (window.mockAdminShipping[collection] || []).map(item => ({ id: item.id, data: () => item })) };
+              const records = collection === "users" ? [{ id: recipient, ...window.mockAdminUser }] : window.mockAdminShipping[collection] || [];
+              return { size: records.length, docs: records.map(item => ({ id: item.id, data: () => item })) };
             };
             window.mockAdminGetDoc = async () => ({ exists: () => true, data: () => window.mockAdminUser });
             window.mockAdminHistory = [
@@ -45,6 +47,9 @@ async function run() {
                 type: "通常コード", reason: null, pointsAfter: null },
               { id: "code-less", added: 5, createdAt: Date.now() - 2000, source: "nanika-gacha", code: null,
                 type: null, reason: null, pointsAfter: null },
+              { id: "nibuichi-backfill-fixture", added: 166, createdAt: Date.parse("2026-12-01T00:48:00+09:00"),
+                source: "nibuichi", date: "2026-11-29", code: null, type: "nibuichi", reason: null, pointsAfter: null,
+                totalRewardPoints: 500, winnerCount: 3, allocatedPoints: 166, processingKind: null },
             ];
             const open = indexedDB.open("firebaseLocalStorageDb", 1);
             open.onupgradeneeded = () => open.result.createObjectStore("firebaseLocalStorage", { keyPath: "fbase_key" });
@@ -61,6 +66,8 @@ async function run() {
           }, { apiKey, uid, recipient, token });
           const requests = [];
           let failEditOnce = true;
+          let failGrantOnce = true;
+          const rights = Object.fromEntries(NANIKA_TIERS.map(tier => [tier.id, 0])), receipts = new Set();
           const page = await context.newPage();
           await context.route("**/*", async route => {
             const url = new URL(route.request().url());
@@ -70,6 +77,12 @@ async function run() {
                 const response = await route.fetch(), text = await response.text(), cache = text.match(/([\w$]+)=new Set;/);
                 assert.ok(cache, "Admin cache fixture requires updating");
                 return route.fulfill({ response, body: text.replace(cache[0], `${cache[1]}=new Set(["${uid}"]);`) });
+              }
+              if (/\/chunks\/app\/admin\/users\/page-[^/]+\.js$/.test(url.pathname)) {
+                const response = await route.fetch(), text = await response.text();
+                const multiple = text.match(/await\s*\(0,([\w$]+)\.([\w$]+)\)\([\w$]+\)/);
+                assert.ok(multiple, "User list fixture requires updating");
+                return route.fulfill({ response, body: text.replaceAll(`(0,${multiple[1]}.${multiple[2]})(`, "window.mockAdminGetDocs(") });
               }
               if (/\/chunks\/app\/admin\/(?:shipping|users\/(?:%5Buid%5D|\[uid\]))\/page-[^/]+\.js$/.test(url.pathname)) {
                 const response = await route.fetch();
@@ -108,6 +121,18 @@ async function run() {
                   items: window.mockAdminHistory.slice(data.cursor ? 2 : 0, data.cursor ? undefined : 2),
                   nextCursor: !data.cursor && window.mockAdminHistory.length > 2 ? { seconds: 1, nanoseconds: 0, id: "legacy" } : null,
                 }), data);
+              } else if (url.pathname === "/adminGetUserNanikaRights") {
+                assert.equal(data.uid, recipient);
+                result = { uid: data.uid, items: NANIKA_TIERS.map(tier => ({ tier: tier.id, remainingRights: rights[tier.id] })) };
+              } else if (url.pathname === "/adminGrantNanikaRight") {
+                assert.equal(data.uid, recipient); assert.equal(data.confirmed, true);
+                if (!receipts.has(data.requestId)) { receipts.add(data.requestId); rights[data.tier]++; }
+                if (failGrantOnce) {
+                  failGrantOnce = false;
+                  return route.fulfill({ contentType: "application/json", headers: cors,
+                    body: JSON.stringify({ error: { status: "INTERNAL", message: "付与結果を確認できません。同じ内容で再試行してください。" } }) });
+                }
+                result = { remainingRights: rights[data.tier], replay: true };
               } else if (url.pathname === "/adminEditUserPoints") {
                 if (failEditOnce) {
                   failEditOnce = false;
@@ -160,6 +185,41 @@ async function run() {
             .locator("..").getByRole("alert").allTextContents(), []);
           await page.getByRole("button", { name: "次の50件を見る" }).click();
           await page.getByText("何かの景品ガチャ", { exact: false }).waitFor();
+          await page.getByText("予想対象日：2026-11-29", { exact: true }).waitFor();
+          await page.getByText(/ポイント付与日時：2026\/12\/01|ポイント付与日時：2026\/12\/1|ポイント付与日時：2026-12-01/).waitFor();
+          await page.getByText(/補填とみられる・実行理由不明/).waitFor();
+          const rightCard = page.getByRole("region", { name: "何かのガチャの当選権利" });
+          const selector = rightCard.getByLabel("付与するガチャ", { exact: true });
+          await page.waitForFunction(() => [...document.querySelectorAll("select")].some(select => !select.disabled));
+          const grantButton = rightCard.getByRole("button", { name: "選択したガチャの権利を1回付与", exact: true });
+          assert.equal(await grantButton.isDisabled(), true);
+          for (const tier of NANIKA_TIERS) {
+            await selector.selectOption(tier.id);
+            await grantButton.click();
+            const confirmation = page.getByRole("dialog", { name: "当選権利の付与を確認" });
+            await confirmation.getByText(`${tier.label}の当選権利1回分`, { exact: true }).waitFor();
+            await confirmation.getByText("現在 0回 → 付与後 1回", { exact: true }).waitFor();
+            await page.keyboard.press("Escape");
+            await confirmation.waitFor({ state: "hidden" });
+            assert.equal(await grantButton.evaluate(button => document.activeElement === button), true);
+          }
+          assert.equal(requests.filter(r => r.name === "/adminGrantNanikaRight").length, 0);
+          await selector.selectOption("universe");
+          await grantButton.click();
+          const confirmation = page.getByRole("dialog", { name: "当選権利の付与を確認" });
+          await confirmation.getByRole("button", { name: "確認して1回付与", exact: true })
+            .evaluate(button => { button.click(); button.click(); });
+          await confirmation.getByRole("alert").waitFor();
+          assert.equal(requests.filter(r => r.name === "/adminGrantNanikaRight").length, 1);
+          assert.equal(await selector.isDisabled(), true);
+          await confirmation.getByRole("button", { name: "閉じる", exact: true }).click();
+          await rightCard.getByRole("button", { name: "同じ内容で付与結果を確認", exact: true }).click();
+          await rightCard.getByRole("status").filter({ hasText: "当選権利を1回付与しました" }).waitFor();
+          await rightCard.getByText(`${NANIKA_TIERS.find(t => t.id === "universe").label}：1回`, { exact: true }).waitFor();
+          const grants = requests.filter(r => r.name === "/adminGrantNanikaRight");
+          assert.deepEqual(grants[0].data, grants[1].data);
+          assert.equal(rights.universe, 1); assert.equal(Object.values(rights).reduce((a, b) => a + b), 1);
+          assert.equal(await page.evaluate(() => window.mockAdminUser.points), 100);
           const pointEditorButton = page.getByRole("button", { name: "ポイント編集", exact: true });
           const buttonAppearance = await pointEditorButton.evaluate(element => {
             const style = getComputedStyle(element);
@@ -193,7 +253,13 @@ async function run() {
           assert.equal(requests.filter(item => item.name === "/adminEditUserPoints").at(-1).data.recordHistory, false);
           assert.equal(await page.evaluate(() => window.mockAdminUser.points), 260);
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-          console.log(`${name} ${width}px: cancellation confirmation, conversion, recipient link, history and optional point editing passed`);
+          await page.goto(`${base}/admin/users`);
+          await page.getByRole("button", { name: "詳細を表示", exact: true }).click();
+          await page.getByRole("region", { name: "何かのガチャの当選権利" })
+            .getByText(`${NANIKA_TIERS.find(t => t.id === "universe").label}：1回`, { exact: true }).waitFor();
+          await page.getByRole("heading", { name: "ユーザーの削除", exact: true }).waitFor();
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+          console.log(`${name} ${width}px: list/detail layout, cancellation, recipient link, target/award dates, 6 rights choices, dialog focus/cancel, unknown-result retry and point editing passed`);
         } finally { await context.close(); }
       }
     } finally { await browser.close(); }
