@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Firestore } from "firebase-admin/firestore";
 import { listNanikaPrizeCatalog, NanikaCatalogRequestError, parseNanikaCatalogQuery } from "./nanikaPrizeCatalog";
+import { groupNanikaPrizes } from "./nanikaPrizeGroups";
+import type { NanikaPrize } from "../../functions/src/nanikaGachaTypes";
 
 type RecordData = { id: string; tier: string; state: string; name: string; createdAt: number; reservedBy?: string };
 
@@ -95,4 +97,28 @@ test("supports a consumed pagination cursor but rejects missing and cross-catego
     await assert.rejects(listNanikaPrizeCatalog(fixture(records).db, { tier: "planet", cursor }),
       (error: unknown) => error instanceof NanikaCatalogRequestError && error.status === 404);
   }
+});
+
+const prize = (id: string, name: string, tier: NanikaPrize["tier"] = "psa"): NanikaPrize =>
+  ({ id, name, tier, image: `/api/nanika-gacha/images/${id}` });
+
+test("groups identical names using the first image without changing source stock records", () => {
+  const items = [prize("a", "景品A"), prize("b", "景品B"), prize("c", " 景品A ")];
+  const original = structuredClone(items);
+  assert.deepEqual(groupNanikaPrizes(items), [{ prize: items[0], count: 2 }, { prize: items[1], count: 1 }]);
+  assert.deepEqual(items, original);
+});
+
+test("keeps categories, grades and unnamed prizes distinct and counts each physical ID once", () => {
+  const items = [prize("a", "PSA10 景品"), prize("a", "PSA10 景品"), prize("b", "PSA9 景品"),
+    prize("c", "PSA10 景品", "satellite"), prize("d", ""), prize("e", "")];
+  assert.deepEqual(groupNanikaPrizes(items).map(group => [group.prize.id, group.count]),
+    [["a", 1], ["b", 1], ["c", 1], ["d", 1], ["e", 1]]);
+});
+
+test("merges counts across overlapping pages and resets them when the list is refreshed", () => {
+  const first = [prize("a", "景品"), prize("b", "景品")];
+  assert.equal(groupNanikaPrizes(first)[0].count, 2);
+  assert.equal(groupNanikaPrizes([...first, prize("b", "景品"), prize("c", "景品")])[0].count, 3);
+  assert.equal(groupNanikaPrizes([prize("c", "景品")])[0].count, 1);
 });

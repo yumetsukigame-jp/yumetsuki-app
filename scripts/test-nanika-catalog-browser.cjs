@@ -34,10 +34,11 @@ async function runEngine(engineName, engine) {
           if (tier === "satellite" && satelliteFails) {
             return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"Mock failure"}' });
           }
-          const indexes = tier === "star" ? [] : tier === "psa" ? cursor ? [49, 50] : Array.from({ length: 50 }, (_, i) => i) : [0];
+          const indexes = tier === "star" ? [] : tier === "psa" ? cursor ? [49, 50, 51] : Array.from({ length: 50 }, (_, i) => i) : tier === "planet" ? [0, 1] : [0];
           return route.fulfill({ contentType: "application/json", body: JSON.stringify({
             items: indexes.map(index => ({ id: `${tier}-${index}`, tier, name: tier === "planet" ?
-              "2026 POKEMON JAPANESE M3-NULLIFYING ZERO 115 ROSA'S ENCOURAGEMENT SPECIAL ART RARE" : `${tier}景品${index}`,
+              "2026 POKEMON JAPANESE M3-NULLIFYING ZERO 115 ROSA'S ENCOURAGEMENT SPECIAL ART RARE" :
+              `${tier}景品${tier === "psa" && [1, 50].includes(index) ? 0 : index}`,
               image: `/api/nanika-gacha/images/${tier}-${index}` })),
             nextCursor: tier === "psa" && !cursor ? "next" : null,
           }) });
@@ -59,10 +60,10 @@ async function runEngine(engineName, engine) {
         ["prizes-psa", "prizes-satellite", "prizes-planet", "prizes-star", "prizes-universe", "prizes-present"]);
       const psa = page.locator("#prizes-psa"), satellite = page.locator("#prizes-satellite");
       const planet = page.locator("#prizes-planet"), star = page.locator("#prizes-star");
-      assert.equal(await psa.getByRole("button", { name: "psa景品0を拡大", exact: true }).isVisible(), false);
+      assert.equal(await psa.getByRole("button", { name: "psa景品0（2点）を拡大", exact: true }).isVisible(), false);
       await psa.locator("summary").focus();
       await psa.locator("summary").press("Enter");
-      await psa.getByRole("button", { name: "psa景品0を拡大", exact: true }).waitFor();
+      await psa.getByRole("button", { name: "psa景品0（2点）を拡大", exact: true }).waitFor();
       assert.equal(await page.locator('details[id^="prizes-"][open]').count(), 1);
       const categoryNav = page.getByRole("navigation", { name: "景品のカテゴリー", exact: true });
       await categoryNav.getByRole("link", { name: /惑星級/ }).click();
@@ -74,14 +75,16 @@ async function runEngine(engineName, engine) {
       await satellite.locator("summary").click();
       await star.locator("summary").click();
       assert.deepEqual([...new Set(catalogueRequests.map(url => url.searchParams.get("tier")))].sort(), ["planet", "present", "psa", "satellite", "star", "universe"]);
-      assert.equal(await psa.locator("li").count(), 50);
+      assert.equal(await psa.locator("li").count(), 49);
+      assert.equal(await psa.getByText("×2", { exact: true }).count(), 1);
       await satellite.getByRole("alert").waitFor();
       await star.getByText("ただいま景品を準備しています。").waitFor();
       assert.equal(await planet.locator("li").count(), 1, "One category failure must not hide the others");
       assert.ok(imageRequests.every(url => !url.searchParams.has("size")), "Full images must be fetched only after selection");
-      await psa.getByRole("button", { name: "psa景品0を拡大", exact: true }).click();
+      await psa.getByRole("button", { name: "psa景品0（2点）を拡大", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await dialog.getByRole("heading", { name: "psa景品0", exact: true }).waitFor();
+      await dialog.getByText("同じ名称の景品：2点（代表画像）", { exact: true }).waitFor();
       await page.waitForFunction(() => document.querySelector('dialog img')?.complete);
       assert.ok(imageRequests.some(url => url.pathname.endsWith("/psa-0") && url.searchParams.get("size") === "full"));
       await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
@@ -96,15 +99,22 @@ async function runEngine(engineName, engine) {
       assert.equal(await dialog.getAttribute("aria-labelledby"), "nanika-prize-name-present");
       await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
       await psa.getByRole("button", { name: "何かのPSAガチャの次の50件を表示", exact: true }).click();
-      await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).waitFor();
-      assert.equal(await psa.locator("li").count(), 51);
+      await psa.getByRole("button", { name: "psa景品51を拡大", exact: true }).waitFor();
+      assert.equal(await psa.locator("li").count(), 50);
+      await psa.getByRole("button", { name: "psa景品0（3点）を拡大", exact: true }).waitFor();
+      assert.equal(await psa.getByText("×3", { exact: true }).count(), 1);
+      assert.equal(await psa.getByRole("button", { name: "psa景品49を拡大", exact: true }).count(), 1);
       const requestCount = catalogueRequests.length;
       await psa.locator("summary").click();
-      assert.equal(await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).isVisible(), false);
+      assert.equal(await psa.getByRole("button", { name: "psa景品51を拡大", exact: true }).isVisible(), false);
       await psa.locator("summary").click();
-      await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).waitFor();
-      assert.equal(await psa.locator("li").count(), 51, "Closing and reopening preserves loaded prizes");
+      await psa.getByRole("button", { name: "psa景品51を拡大", exact: true }).waitFor();
+      assert.equal(await psa.locator("li").count(), 50, "Closing and reopening preserves loaded prizes");
       assert.equal(catalogueRequests.length, requestCount);
+      await psa.getByRole("button", { name: "何かのPSAガチャの景品一覧を再取得", exact: true }).click();
+      await psa.getByRole("button", { name: "psa景品0（2点）を拡大", exact: true }).waitFor();
+      assert.equal(await psa.getByText("×3", { exact: true }).count(), 0);
+      assert.equal(await psa.locator("li").count(), 49);
       satelliteFails = false;
       await satellite.getByRole("button", { name: /景品一覧を再取得/ }).click();
       await satellite.getByRole("button", { name: "satellite景品0を拡大", exact: true }).waitFor();
@@ -126,6 +136,7 @@ async function runEngine(engineName, engine) {
       await page.waitForLoadState("networkidle");
       await page.goto(`${base}/nanika-gacha/prizes/planet`);
       await page.getByRole("heading", { name: "何かのPSA10ガチャ（惑星級）の景品一覧", exact: true }).waitFor();
+      await page.getByText("×2", { exact: true }).waitFor();
       await page.getByRole("button", { name: /ROSA'S ENCOURAGEMENT.*を拡大/ }).click();
       await page.getByRole("dialog").getByRole("heading", { name: /ROSA'S ENCOURAGEMENT/ }).waitFor();
       assert.ok(catalogueRequests.length > publicRequestCount, "Single-category pages also expose candidates without campaign publication");

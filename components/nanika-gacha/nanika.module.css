@@ -32,6 +32,7 @@
 .page .publicPrizeGrid .prizeThumbnailButton { display: flex; flex-direction: column; gap: 10px; height: 100%; color: #17243b; text-align: left; }
 .publicPrizeGrid .prizeThumbnail { height: 190px; }
 .prizeName { display: block; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.prizeQuantity { display: inline-block; padding: 2px 10px; border-radius: 20px; background: #e0f2fe; color: #075985; font-weight: 700; }
 .hero { padding: 24px; margin: 16px 0; border-radius: 16px; background: linear-gradient(rgb(8 21 46 / 85%), rgb(21 57 102 / 85%)), url("/backgrounds/yumetsuki-stars.webp") center / cover; color: #fff; }
 .hero h2 { color: #fde7a7; }
 .rightOption { padding: 12px; margin-top: 12px; border: 1px solid #dbe2ec; border-radius: 10px; background: #f8fafc; }

@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { callNanika, NANIKA_TIERS, type NanikaPrize, type NanikaTier } from "@/app/lib/nanikaGacha";
 import { NanikaFrame, nanikaError } from "./NanikaCommon";
+import { groupNanikaPrizes } from "@/app/lib/nanikaPrizeGroups";
 import styles from "./nanika.module.css";
 
 export default function NanikaPrizeGallery({ tier, embedded = false, publicCatalog = false }: {
@@ -18,6 +19,9 @@ export default function NanikaPrizeGallery({ tier, embedded = false, publicCatal
   const dialog = useRef<HTMLDialogElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const pending = useRef(false);
+  const groups = useMemo(() => publicCatalog ? groupNanikaPrizes(items) : items.map(prize => ({ prize, count: 1 })),
+    [items, publicCatalog]);
+  const selectedCount = groups.find(group => group.prize.id === selected?.id)?.count ?? 1;
   const load = useCallback(async (position?: string) => {
     if (pending.current) return;
     pending.current = true;
@@ -55,6 +59,8 @@ export default function NanikaPrizeGallery({ tier, embedded = false, publicCatal
   const nameId = `nanika-prize-name-${tier}`;
   const gallery = <>
     {!embedded && <p>気になる景品候補を見てみましょう。画像を押すと拡大できます。掲載は当選・確保の保証ではなく、候補は抽選や受取状況により変わります。引けるかどうかはガチャ一覧でご確認ください。</p>}
+    {publicCatalog && <p className={styles.note}>同じカテゴリー・同じ名称の景品をまとめて表示しています。画像は代表の1点です。
+      {cursor && "点数は読み込み済みの景品候補数です。次の50件を表示すると増える場合があります。"}</p>}
     <button type="button" disabled={loading} aria-label={embedded ? `${label}の景品一覧を再取得` : undefined}
       onClick={() => void load()}>景品候補を更新</button>
     {error && <p role="alert" className={styles.error}>{error}</p>}
@@ -62,11 +68,13 @@ export default function NanikaPrizeGallery({ tier, embedded = false, publicCatal
     {!loading && !error && items.length === 0 && <p>ただいま景品を準備しています。</p>}
     <ul className={`${styles.prizeGrid} ${publicCatalog ? styles.publicPrizeGrid : ""}`}
       aria-label={embedded ? `${label}の景品一覧` : "景品の縮小画像一覧"}>
-      {items.map((item, index) => <li key={item.id}>
-        <button type="button" className={styles.prizeThumbnailButton} aria-label={publicCatalog ? `${item.name}を拡大` : `景品${index + 1}を拡大`}
+      {groups.map(({ prize: item, count }, index) => <li key={item.id}>
+        <button type="button" className={styles.prizeThumbnailButton}
+          aria-label={publicCatalog ? `${item.name}${count > 1 ? `（${count}点）` : ""}を拡大` : `景品${index + 1}を拡大`}
           onClick={event => { returnFocus.current = event.currentTarget; setImageError(false); setSelected(item); }}>
           <Image src={item.image} alt="" width={320} height={320} unoptimized loading="lazy" className={styles.prizeThumbnail} />
           {publicCatalog && <span className={styles.prizeName}>{item.name}</span>}
+          {count > 1 && <span className={styles.prizeQuantity}>×{count}</span>}
         </button>
       </li>)}
     </ul>
@@ -78,6 +86,7 @@ export default function NanikaPrizeGallery({ tier, embedded = false, publicCatal
       <div>
         <button type="button" onClick={() => dialog.current?.close()}>閉じる</button>
         <h2 id={nameId}>{selected.name}</h2>
+        {selectedCount > 1 && <p>同じ名称の景品：{selectedCount}点（代表画像）</p>}
         <Image key={selected.id} src={`${selected.image}?size=full`} alt={selected.name} width={1200} height={1200}
           unoptimized className={styles.prizeFullImage} onError={() => setImageError(true)} />
         {imageError && <p role="alert" className={styles.error}>拡大画像を取得できませんでした。閉じてから再度お試しください。</p>}
