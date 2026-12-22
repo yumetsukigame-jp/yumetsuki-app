@@ -5,13 +5,21 @@
 .categories a { min-height: 44px; padding: 10px 14px; border: 1px solid #dbe2ec; border-radius: 24px; color: #17365c; background: #f1f5fb; text-decoration: none; font-weight: 700; }
 .categories a:hover { background: #e2eaf7; }
 .category { margin: 24px 0; padding: 16px; border: 1px solid #dbe2ec; border-radius: 14px; background: #fff; scroll-margin-top: 24px; }
-.categoryHeader { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; }
-.categoryHeader h2 { flex: 1; min-width: 0; }
-.categoryImage { width: 140px; height: auto; border-radius: 10px; }
+.category > .categoryHeader { min-height: 64px; padding: 4px; list-style: none; border-radius: 8px; }
+.categoryHeader::-webkit-details-marker { display: none; }
+.categoryHeader:hover { background: #f1f5fb; }
+.category .categoryHeader h2 { display: flex; align-items: center; gap: 16px; margin: 0; }
+.categoryTitle { flex: 1; min-width: 0; }
+.categoryImage { width: 80px; height: auto; flex-shrink: 0; border-radius: 8px; }
+.closedLabel, .openLabel { flex-shrink: 0; color: #17365c; font-size: 14px; }
+.openLabel { display: none; }
+.category[open] > .categoryHeader { margin-bottom: 16px; }
+.category[open] .closedLabel { display: none; }
+.category[open] .openLabel { display: inline; }
 .note { color: #475569; line-height: 1.8; margin: 20px 0; }
 @media (max-width: 480px) {
   .intro { padding: 16px; }
   .category { padding: 12px; }
-  .categoryHeader { flex-direction: column; align-items: flex-start; gap: 4px; }
-  .categoryImage { width: 100%; max-width: 260px; }
+  .category .categoryHeader h2 { gap: 10px; }
+  .categoryImage { width: 64px; }
 }

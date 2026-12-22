@@ -2,14 +2,14 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
+const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE_PATH || "playwright");
 
 const base = process.env.NANIKA_TEST_URL || "http://127.0.0.1:3215";
 if (new URL(base).hostname !== "127.0.0.1") throw Error("Only loopback UI checks are allowed");
 const image = fs.readFileSync(path.join(__dirname, "..", "public/menu/thumbnails/nanika-gacha.png"));
 
-async function run() {
-  const browser = await chromium.launch();
+async function runEngine(engineName, engine) {
+  const browser = await engine.launch();
   try {
     for (const width of [360, 390, 1280]) {
       const context = await browser.newContext({ viewport: { width, height: 900 } });
@@ -53,12 +53,26 @@ async function run() {
       await page.goto(`${base}/nanika-gacha/guide`);
       await page.getByRole("link", { name: "景品候補を見る（ログイン不要）" }).click();
       await page.getByRole("heading", { name: "何かの景品ガチャ：景品一覧", exact: true }).waitFor();
-      assert.equal(await page.locator('section[id^="prizes-"]').count(), 6);
-      assert.deepEqual(await page.locator('section[id^="prizes-"]').evaluateAll(sections => sections.map(section => section.id)),
+      assert.equal(await page.locator('details[id^="prizes-"]').count(), 6);
+      assert.equal(await page.locator('details[id^="prizes-"][open]').count(), 0);
+      assert.deepEqual(await page.locator('details[id^="prizes-"]').evaluateAll(sections => sections.map(section => section.id)),
         ["prizes-psa", "prizes-satellite", "prizes-planet", "prizes-star", "prizes-universe", "prizes-present"]);
       const psa = page.locator("#prizes-psa"), satellite = page.locator("#prizes-satellite");
       const planet = page.locator("#prizes-planet"), star = page.locator("#prizes-star");
+      assert.equal(await psa.getByRole("button", { name: "psa景品0を拡大", exact: true }).isVisible(), false);
+      await psa.locator("summary").focus();
+      await psa.locator("summary").press("Enter");
       await psa.getByRole("button", { name: "psa景品0を拡大", exact: true }).waitFor();
+      assert.equal(await page.locator('details[id^="prizes-"][open]').count(), 1);
+      const categoryNav = page.getByRole("navigation", { name: "景品のカテゴリー", exact: true });
+      await categoryNav.getByRole("link", { name: /惑星級/ }).click();
+      assert.equal(await planet.evaluate(element => element.open), true);
+      await planet.locator("summary").click();
+      assert.equal(await planet.evaluate(element => element.open), false);
+      await categoryNav.getByRole("link", { name: /惑星級/ }).click();
+      assert.equal(await planet.evaluate(element => element.open), true, "A repeated category link reopens a closed list");
+      await satellite.locator("summary").click();
+      await star.locator("summary").click();
       assert.deepEqual([...new Set(catalogueRequests.map(url => url.searchParams.get("tier")))].sort(), ["planet", "present", "psa", "satellite", "star", "universe"]);
       assert.equal(await psa.locator("li").count(), 50);
       await satellite.getByRole("alert").waitFor();
@@ -71,10 +85,12 @@ async function run() {
       await page.waitForFunction(() => document.querySelector('dialog img')?.complete);
       assert.ok(imageRequests.some(url => url.pathname.endsWith("/psa-0") && url.searchParams.get("size") === "full"));
       await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
+      await categoryNav.getByRole("link", { name: /宇宙級/ }).click();
       await page.locator("#prizes-universe").getByRole("button", { name: "universe景品0を拡大", exact: true }).click();
       await dialog.getByRole("heading", { name: "universe景品0", exact: true }).waitFor();
       assert.equal(await dialog.getAttribute("aria-labelledby"), "nanika-prize-name-universe");
       await dialog.getByRole("button", { name: "閉じる", exact: true }).click();
+      await categoryNav.getByRole("link", { name: "何かのプレゼントガチャ", exact: true }).click();
       await page.locator("#prizes-present").getByRole("button", { name: "present景品0を拡大", exact: true }).click();
       await dialog.getByRole("heading", { name: "present景品0", exact: true }).waitFor();
       assert.equal(await dialog.getAttribute("aria-labelledby"), "nanika-prize-name-present");
@@ -82,6 +98,13 @@ async function run() {
       await psa.getByRole("button", { name: "何かのPSAガチャの次の50件を表示", exact: true }).click();
       await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).waitFor();
       assert.equal(await psa.locator("li").count(), 51);
+      const requestCount = catalogueRequests.length;
+      await psa.locator("summary").click();
+      assert.equal(await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).isVisible(), false);
+      await psa.locator("summary").click();
+      await psa.getByRole("button", { name: "psa景品50を拡大", exact: true }).waitFor();
+      assert.equal(await psa.locator("li").count(), 51, "Closing and reopening preserves loaded prizes");
+      assert.equal(catalogueRequests.length, requestCount);
       satelliteFails = false;
       await satellite.getByRole("button", { name: /景品一覧を再取得/ }).click();
       await satellite.getByRole("button", { name: "satellite景品0を拡大", exact: true }).waitFor();
@@ -93,6 +116,12 @@ async function run() {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.ok(await page.evaluate(() => [...document.querySelectorAll('[aria-hidden="true"]')].some(element =>
         getComputedStyle(element).backgroundImage.includes("yumetsuki-stars.webp"))));
+      await page.waitForLoadState("networkidle");
+      await page.goto(`${base}/nanika-gacha/guide`);
+      await page.goto(`${base}/nanika-gacha/prizes#prizes-universe`);
+      await page.waitForFunction(() => document.querySelector("#prizes-universe")?.open);
+      assert.equal(await page.locator('details[id^="prizes-"][open]').count(), 1);
+      await page.locator("#prizes-universe").getByRole("button", { name: "universe景品0を拡大", exact: true }).waitFor();
       const publicRequestCount = catalogueRequests.length;
       await page.waitForLoadState("networkidle");
       await page.goto(`${base}/nanika-gacha/prizes/planet`);
@@ -109,8 +138,13 @@ async function run() {
       await page.getByRole("dialog").getByRole("button", { name: "閉じる", exact: true }).click();
       assert.deepEqual(errors, []);
       await context.close();
-      console.log(`Guest catalogue UI passed at ${width}px`);
+      console.log(`${engineName}: guest catalogue and category folding passed at ${width}px`);
     }
   } finally { await browser.close(); }
+}
+async function run() {
+  for (const [engineName, engine] of [["Chromium", chromium], ["WebKit", webkit]]) {
+    await runEngine(engineName, engine);
+  }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
