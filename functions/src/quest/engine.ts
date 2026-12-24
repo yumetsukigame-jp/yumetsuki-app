@@ -203,7 +203,7 @@ export function advanceQuest(previous: QuestState, action: QuestAction, rules: Q
   walk(state, questDieSteps(rules, state.used, die!), rules); updateQuestScore(state, rules);
   return state;
 }
-export function questNaturalGroup(state: QuestState, rules: QuestRules): QuestGroup {
+export function questNaturalGroup(state: Pick<QuestState, "tileId" | "level" | "score">, rules: QuestRules): QuestGroup {
   if (questStage(state.tileId) === 4 && questTile(state.tileId).progress >= rules.topMinProgress &&
       state.level >= rules.topMinLevel) return "top";
   if (state.score >= rules.upperMin) return "upper";

@@ -363,21 +363,46 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       : nextRelease ? `次のサイコロ付与：${formatJstDateTime(new Date(nextRelease.at))}（${nextRelease.count}個・日本時間）`
       : "予定されていたサイコロの配布はすべて完了しました。"}
   </p>;
-  const runInformation = run && <section className={styles.panel}>
-    {!gameMode && <h2>{run.title}</h2>}
-    <details open={!gameMode}>
+  const runActions = run && <>
+    {!uid && <Link href="/login">ログインして参加条件を確認する</Link>}
+    {uid && !player && archiveId && <p>この開催回へのあなたの参加記録はありません。</p>}
+    {selecting && player && <Link href={`/quest/play/${encodeURIComponent(run.id)}`} prefetch={false} className={styles.playLink}>この開催でゲームを開く</Link>}
+    {uid && !player && !archiveId && <>{view?.reason && <p className={styles.small}>{view.reason}</p>}
+      <button type="button" className={styles.primary} disabled={busy || !open || !!view?.reason} onClick={() => void operation(async current => {
+        await questCall("joinQuest", { runId: run.id });
+        if (!current()) return;
+        if (selecting) router.push(`/quest/play/${encodeURIComponent(run.id)}`);
+        else { await reload(); if (current()) setStatus("参加を保存しました。この開催回の続きから遊べます。"); }
+      })}>参加条件を確認して、この回に参加する</button></>}
+  </>;
+  const runInformation = run && <section className={`${styles.panel} ${selecting ? styles.runCard : ""}`}>
+    {selecting ? <div className={styles.runIntro}>
+      <Image className={styles.runThumbnail} src={run.thumbnail} alt="" width={900} height={600} unoptimized />
+      <div>
+        <h2>{run.title}</h2>
+        <p className={styles.small}>{formatJstDateTime(new Date(run.startsAt))} 〜 {formatJstDateTime(new Date(run.endsAt))}</p>
+        <div className={styles.runActions}>
+          {runActions}
+        </div>
+      </div>
+    </div> : <>
+      {!gameMode && <h2>{run.title}</h2>}
+      {runActions}
+    </>}
+    {!open && !archiveId && (!gameMode || !player) && <p className={styles.small}>{clock < run.startsAt ? "開催開始前です。" : run.state === "settling" ? "結果を集計しています。" : "開催は終了しました。"}</p>}
+    <details className={styles.runDetails}>
       <summary>開催情報・参加条件</summary>
-      {!rankingOnly && <Image src={run.thumbnail} alt="" width={900} height={600} unoptimized style={{ width: "100%", height: "auto", maxHeight: 280, objectFit: "contain" }} />}
-      <p style={{ whiteSpace: "pre-wrap" }}>{run.description}</p>
-      <p className={styles.small}>{formatJstDateTime(new Date(run.startsAt))} 〜 {formatJstDateTime(new Date(run.endsAt))}</p>
+      {run.description && <p className={styles.runDescription}>{run.description}</p>}
+      {!selecting && <p className={styles.small}>{formatJstDateTime(new Date(run.startsAt))} 〜 {formatJstDateTime(new Date(run.endsAt))}</p>}
       <p>公開範囲：{run.publicFlags.includes("public") ? "全体公開" : run.publicFlags.includes("limited") ? "限定公開" : "対象者限定"}</p>
       <p>参加条件：{run.publicFlags.filter(flag => flag !== "public").map(flag => questFlags[flag]).join(" ／ ") || "どなたでも参加できます"}</p>
-      <p className={styles.small}>参加無料。星ポイントを集めるとレベルが上がります。</p>
       <p>追加報酬：{reward?.winnerCount ? `${rewardLabel}を${rankedPsa ? "アカウント共通のかけら順位の上位" : "有効な予約の"}${reward.winnerCount}人へ` : "この開催は追加報酬なし"}。</p>
       {!!reward?.winnerCount && <p className={styles.small}>{rankedPsa ? "有効な共通かけら1個以上。第4ステージへ到達した枠の寄与だけが失効し、他枠の分は保持します。同数は固定順、1アカウント1当選資格です。人数不足時は全適格者が対象です。" : "旧開催の先着制と既存の予約・発行を保持します。"}</p>}
       {run.publicFlags.includes("x_account_match") && <p className={styles.small}>登録済みXアカウントと一致する行数で最大3枠（3行以上は3枠）。同じ行の複数ハンドルは1枠分です。</p>}
-      {(run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>限定開催のアーカイブ用ID：{run.id}</p>}
+      {archiveId && (run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>限定開催のアーカイブ用ID：{run.id}</p>}
+      {selecting && <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>}
       <details><summary>サイコロの配布と評価</summary>
+        {!archiveId && distributionNotice}
         <p>通常サイコロ：各プレイ枠で独立して受け取り・消費します。{run.rules.distribution.mode === "admin" ? `開催者が配布します。１枠最大${run.rules.maxTurns}個。` : run.rules.distribution.mode === "daily"
           ? `開始日分を含め、日本時間${run.rules.distribution.dailyStartHourJst}時の切り替えごとに１個。通算${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "interval"
           ? `開始時に${run.rules.distribution.intervalCount ?? 1}個、以後${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に１個ずつ、合計${run.rules.maxTurns}個を配布します。`}</p>
@@ -387,24 +412,11 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           : `「耐え」は${run.rules.middleMin}点、「アド」は${run.rules.upperMin}点から。`}「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
       </details>
     </details>
-    {!archiveId && !rankingOnly && (!gameMode || !player) && distributionNotice}
-    {!open && !archiveId && (!gameMode || !player) && <p className={styles.notice}>{clock < run.startsAt ? "開催開始前です。" : run.state === "settling" ? "星務報告書を集計しています。" : "この開催の進行受付は終了しました。結果は集計後にアーカイブへ残ります。"}</p>}
-    {!uid && <Link href="/login">ログインして参加条件を確認する</Link>}
-    {uid && !player && archiveId && <p>この開催回へのあなたの参加記録はありません。</p>}
-    {selecting && player && <Link href={`/quest/play/${encodeURIComponent(run.id)}`} prefetch={false} className={styles.playLink}>この開催でゲームを開く</Link>}
-    {uid && !player && !archiveId && <><p>{view?.reason ?? "参加条件を満たしています。"}</p>
-      <button type="button" className={styles.primary} disabled={busy || !open || !!view?.reason} onClick={() => void operation(async current => {
-        await questCall("joinQuest", { runId: run.id });
-        if (!current()) return;
-        if (selecting) router.push(`/quest/play/${encodeURIComponent(run.id)}`);
-        else { await reload(); if (current()) setStatus("参加を保存しました。この開催回の続きから遊べます。"); }
-      })}>参加条件を確認して、この回に参加する</button></>}
-    <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>
+    {!selecting && <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>}
   </section>;
   return <main className={`${styles.page} ${gameMode ? styles.gamePage : ""}`}>
     <nav className={styles.nav}>{!gameMode && <Link href="/" prefetch={false}>トップ</Link>}<Link href="/quest" prefetch={false}>開催回を選ぶ</Link><Link href="/quest/guide" prefetch={false}>遊び方</Link><Link href={`/quest/ranking?slot=${selectedSlotId}`} prefetch={false}>ランキング</Link>{!gameMode && <Link href="/quest/archive" prefetch={false}>アーカイブ</Link>}</nav>
-    <h1>{archiveId ? "過去の星務報告書" : rankingOnly ? "星務進捗ランキング" : gameMode ? run?.title ?? "ゆめつきクエスト" : "開催回を選ぶ"}</h1>
-    {!gameMode && <p>白い魔女の補佐役になって、星空に浮かぶ４つの舞台へ。開催内容を確認し、参加する回を選んでゲームを開こう。</p>}
+    {(!rankingOnly || !uid || !run) && <h1>{archiveId ? "過去の星務報告書" : rankingOnly ? "星務進捗ランキング" : gameMode ? run?.title ?? "ゆめつきクエスト" : "開催回を選ぶ"}</h1>}
     {(!player || rankingOnly || selecting) && <>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <p role="status" aria-live="polite">{status}</p>
@@ -421,7 +433,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         <p className={styles.small}>コードを入力しても、サブスク・的中・Xアカウントなどの参加条件は別途確認されます。</p>
       </form>}
     {run && <>
-      {!gameMode && runInformation}
+      {!gameMode && !rankingOnly && runInformation}
+      {rankingOnly && !uid && <Link href="/login">ログインしてランキングを見る</Link>}
       {player && !rankingOnly && !selecting && <>
         <section className={`${slotCount > 1 ? styles.panel : styles.singleSlotSummary} ${styles.slotSummary}`} aria-label="プレイ枠と共通かけら">
           <h2>プレゼントのかけら 合計{view?.sharedFragments ?? player.psaFragments ?? 0}個</h2>
