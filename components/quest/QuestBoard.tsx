@@ -28,7 +28,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
   const position = frame?.to ?? player?.tileId;
   const currentStage = position ? Number(position[1]) : 1;
   const traveled = [...(player?.visitedPaths ?? []), ...(frames ?? [])];
-  const visited = new Set(["s1-00", ...traveled.flatMap(step => [step.from, step.to])]);
+  const visited = new Set(player ? ["s1-00", ...traveled.flatMap(step => [step.from, step.to])] : []);
   const [previewStage, setPreviewStage] = useState<number | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const marker = useId().replace(/:/g, "");
@@ -45,7 +45,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
       </button>)}
     </div>
     <h2>{stage.id}．{stage.label}</h2>
-    {previewStage !== null && <button type="button" onClick={() => { setPreviewStage(null); setSelected(null); }}>現在地の舞台に戻る</button>}
+    {previewStage !== null && <button type="button" onClick={() => { setPreviewStage(null); setSelected(null); }}>{player ? "現在地の舞台に戻る" : "書斎に戻る"}</button>}
     {children}
     <div className={styles.board} data-quest-map>
       <Image src={`/quest/${stage.background}`} alt="" fill sizes="(max-width: 600px) 94vw, 520px" priority />

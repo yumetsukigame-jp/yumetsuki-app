@@ -367,6 +367,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     {!uid && <Link href="/login">ログインして参加条件を確認する</Link>}
     {uid && !player && archiveId && <p>この開催回へのあなたの参加記録はありません。</p>}
     {selecting && player && <Link href={`/quest/play/${encodeURIComponent(run.id)}`} prefetch={false} className={styles.playLink}>この開催でゲームを開く</Link>}
+    {selecting && !player && <Link href={`/quest/play/${encodeURIComponent(run.id)}`} prefetch={false} className={styles.playLink}>ゲーム画面を見学する</Link>}
     {uid && !player && !archiveId && <>{view?.reason && <p className={styles.small}>{view.reason}</p>}
       <button type="button" className={styles.primary} disabled={busy || !open || !!view?.reason} onClick={() => void operation(async current => {
         await questCall("joinQuest", { runId: run.id });
@@ -638,9 +639,15 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             </> : <p>この開催ではイベント勝利・管理者付与の救済はありません。花壇の救済出口と星渡りの抜け道は盤面のルールとして利用できます。</p>}
           </details>
       </>}
+      {gameMode && !player && <>
+        <QuestBoard key={run.id} player={null} version={run.rules.boardVersion}>
+          <p className={styles.small}>見学中 · 舞台を切り替えて盤面を見られます。</p>
+        </QuestBoard>
+        <Link href={`/quest/ranking?slot=${selectedSlotId}`} prefetch={false} className={styles.playLink}>星務進捗ランキングを見る</Link>
+      </>}
       {gameMode && runInformation}
       {!player && !rankingOnly && !selecting && !gameMode && <QuestBoard player={null} version={run?.rules.boardVersion ?? "quest-board-v3"} />}
-      {uid && !selecting && <QuestRanking key={`${run.id}:${selectedSlotId}:${player?.version ?? 0}`} slotId={selectedSlotId} run={run} archive={!!archiveId} compact={gameMode} />}
+      {uid && !selecting && (!gameMode || player) && <QuestRanking key={`${run.id}:${selectedSlotId}:${player?.version ?? 0}`} slotId={selectedSlotId} run={run} archive={!!archiveId} compact={gameMode} />}
       {run.summary && <section className={styles.panel}><h2>開催全体の星務報告</h2>
         <p>参加アカウント {run.summary.accounts ?? run.summary.total}人 ／ 全プレイ {run.summary.plays ?? run.summary.total}枠 ／ {run.rules.maxTurns}回{(run.rules.extraTurns ?? 0) > 0 ? "以上" : ""}使用 {run.summary.completed}枠</p>
         <div className={styles.report}><table><thead><tr><th>グループ</th><th>全プレイ枠</th><th>{run.rules.maxTurns}回{(run.rules.extraTurns ?? 0) > 0 ? "以上" : ""}使用枠のみ</th></tr></thead><tbody>
