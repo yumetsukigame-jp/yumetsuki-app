@@ -59,10 +59,13 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
       xAccountList.some(line => !/@[a-zA-Z0-9_]{1,15}(?![a-zA-Z0-9_])/.test(line.replace(/＠/g, "@"))))) throw new QuestInputError("対象X一覧の各行に@アカウントを指定してください");
   const accessCode = questText(d.accessCode, "限定コード", 100, true);
   if ((!d.publicFlags.includes("public") || d.publicFlags.includes("limited")) && accessCode.length < 8) throw new QuestInputError("非公開・限定公開には8文字以上の専用コードが必要です");
-  const r = questObject(d.rules, ["boardVersion", "maxTurns", "extraTurns", "stepStarPoints", "levelPoints", "levelScore", "percentMax",
+  const r = questObject(d.rules, ["boardVersion", "maxTurns", "extraTurns", "nibuichiExtraLimit", "stepStarPoints", "levelPoints", "levelScore", "percentMax",
     "percentDecimals", "middleMin", "upperMin", "topMinProgress", "topMinLevel", "distribution", "rescue", "psaLimit", "workCalendar", "psaRanking", "upperSeats", "lowerSeats", "presentReward"]);
   if (r.boardVersion !== "quest-board-v2" && r.boardVersion !== "quest-board-v3") throw new QuestInputError("盤面を指定してください");
   const maxTurns = questInteger(r.maxTurns, "サイコロの使用上限", 1, 99);
+  const extraTurns = r.extraTurns === undefined ? undefined : questInteger(r.extraTurns, "追加サイコロの上限", 0, 99);
+  const nibuichiExtraLimit = r.nibuichiExtraLimit === undefined ? undefined :
+    questInteger(r.nibuichiExtraLimit, "ニブイチ的中での追加付与上限", 0, extraTurns ?? 0);
   if (r.workCalendar !== undefined && (typeof r.workCalendar !== "boolean" || (r.workCalendar && maxTurns !== 14))) {
     throw new QuestInputError("星務カレンダーは14回開催で設定できます");
   }
@@ -91,7 +94,8 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
       rescue.simulationRate < 0 || rescue.simulationRate > 1) throw new QuestInputError("試算時の救済保有率は0〜1で指定してください");
   const rules: QuestRules = {
     boardVersion: r.boardVersion, maxTurns,
-    ...(r.extraTurns === undefined ? {} : { extraTurns: questInteger(r.extraTurns, "追加サイコロの上限", 0, 99) }),
+    ...(extraTurns === undefined ? {} : { extraTurns }),
+    ...(nibuichiExtraLimit === undefined ? {} : { nibuichiExtraLimit }),
     workCalendar: r.workCalendar === true,
     psaRanking: presentReward ? true : r.psaRanking === true,
     ...(presentReward ? { presentReward } : {}),

@@ -4,6 +4,7 @@ export type QuestRules = {
   boardVersion: "quest-board-v2" | "quest-board-v3";
   maxTurns: number;
   extraTurns?: number;
+  nibuichiExtraLimit?: number;
   workCalendar?: boolean;
   psaLimit?: number;
   psaRanking?: boolean;
@@ -88,6 +89,7 @@ export type QuestPlayer = QuestState & {
   publicId: string; displayName: string; normalGranted: number; rescueGranted: number;
   bulkGranted?: number;
   extraGranted?: number;
+  nibuichiExtraDates?: string[];
   extraBulkGranted?: number;
   result: QuestResult | null; eligibleAt: number; eligibility: QuestFlag[];
 };

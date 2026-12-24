@@ -6,6 +6,7 @@ const { rules } = require("./quest-fixtures.cjs");
 let data = new Map(), chain = Promise.resolve(), serial = 0, retry = false, committedWrites = 0;
 class Timestamp {
   constructor(seconds, nanoseconds = 0) { Object.assign(this, { seconds, nanoseconds }); }
+  static fromMillis(ms) { return new Timestamp(Math.floor(ms / 1000), (ms % 1000) * 1000000); }
   static now() { return new Timestamp(1800000000); }
   toMillis() { return this.seconds * 1000 + this.nanoseconds / 1000000; }
 }
@@ -173,6 +174,37 @@ test("16/14 requires explicit bonus dice, preserves normal entitlement and accep
   await finalize();
   assert.equal(data.get(runRef).summary.completed, 1);
   assert.equal(data.get(playPath(1)).result.used, 16);
+});
+test("completed Nibuichi hits grant all eligible Quest slots within both caps", async () => {
+  openFixture();
+  const now = Date.now();
+  const root = data.get(runRef);
+  Object.assign(root, { startsAt: now - 5000, endsAt: now + 5000, extraReleased: 1 });
+  Object.assign(root.rules, { extraTurns: 4, nibuichiExtraLimit: 1 });
+  const result = (date, completedAt, prediction, settlementStatus = "complete") => {
+    data.set(`nibuichi_daily/${date}`, { completedAt: Timestamp.fromMillis(completedAt), settlementStatus });
+    data.set(`nibuichi_daily/${date}/predictions/a`, { prediction, result: "A" });
+  };
+  result("before", now - 5001, "A");
+  result("pending", now - 4000, "A", "ready");
+  result("miss", now - 3000, "B");
+  result("first-hit", now - 2000, "A");
+  result("second-hit", now - 1000, "A");
+  result("after", now + 5000, "A");
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await call(quest, "grantQuest", bonusGrant("individual", 3, 3));
+
+  retry = true;
+  const views = await Promise.all([1, 2, 3].map(slotId => call(quest, "getQuest", { slotId }, "a")));
+  assert.deepEqual(views.map(view => view.player.extraGranted), [1, 1, 3]);
+  assert.deepEqual(views.map(view => view.player.nibuichiExtraDates), [["first-hit"], ["first-hit"], undefined]);
+  assert.equal(views[2].dueExtraDice, 1);
+  assert.equal([...data.values()].filter(row => row.source === "nibuichi" && row.kind === "extra").length, 2);
+  assert.equal((await call(quest, "getQuest", {}, "a")).player.extraGranted, 1);
+
+  data.get("nibuichi_daily/first-hit").completedAt = Timestamp.fromMillis(now - 5001);
+  data.get("nibuichi_daily/second-hit").completedAt = Timestamp.fromMillis(now + 5000);
+  assert.equal((await call(quest, "getQuest", { slotId: 3 }, "a")).player.extraGranted, 3);
 });
 test("bonus bulk and individual grants work in every mode with variable independent per-slot caps", async () => {
   for (const mode of ["admin", "schedule", "daily", "interval"]) {

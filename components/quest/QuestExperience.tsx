@@ -543,6 +543,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <p className={styles.operationCounts}>使用<strong>{player.used}／{run.rules.maxTurns}回</strong> · 振れる<strong>{canRoll ? availableDice : 0}個</strong></p>
               {(run.rules.extraTurns ?? 0) > 0 && <p className={styles.small}>
                 基本{run.rules.maxTurns}回・追加上限{run.rules.extraTurns}回 ／ 追加受取{player.extraGranted ?? 0}個
+                {!!player.nibuichiExtraDates?.length && `（ニブイチ的中分 ${player.nibuichiExtraDates.length}個）`}
                 {player.used > run.rules.maxTurns && ` ／ 追加${player.used - run.rules.maxTurns}回を使用`}
               </p>}
               {!pending && (player.result ? <p className={styles.completion}>結果が確定しました。</p>

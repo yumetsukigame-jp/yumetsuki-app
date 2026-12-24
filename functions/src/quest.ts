@@ -1,7 +1,7 @@
 import * as admin from "firebase-admin";
 import * as functions from "firebase-functions/v1";
 import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { FieldPath, FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getYesterdayJST6 } from "./common/date";
 import { matchesXAccountRow } from "./common/normalize";
 import { advanceQuest, initialQuestState, questReleaseKeys, questResult, releasedQuestDice, QuestRuleError } from "./quest/engine";
@@ -89,6 +89,42 @@ function extraReleases(run: Run, player: QuestPlayer, now: number) {
   const keys = Array.from({ length: run.extraReleased ?? 0 }, (_, index) => `extra-bulk-${index + 1}`)
     .slice(player.extraBulkGranted ?? 0);
   return keys.slice(0, Math.max(0, (run.rules.extraTurns ?? 0) - (player.extraGranted ?? 0)));
+}
+async function grantNibuichiExtraDice(tx: Tx, ref: FirebaseFirestore.DocumentReference, run: Run,
+  actor: string, plays: QuestPlayer[], allowedSlots: number, now: number) {
+  const limit = run.rules.nibuichiExtraLimit ?? 0;
+  if (!limit || now < run.startsAt || now >= run.endsAt || run.closedAt !== undefined) return false;
+  const available = plays.filter(play => (play.slotId ?? 1) <= allowedSlots && !play.result &&
+    (play.nibuichiExtraDates?.length ?? 0) < limit &&
+    (play.extraGranted ?? 0) + extraReleases(run, play, now).length < (run.rules.extraTurns ?? 0));
+  if (!available.length || (await tx.get(current)).get("runId") !== ref.id) return false;
+
+  const jobs = await tx.get(db.collection("nibuichi_daily")
+    .where("completedAt", ">=", Timestamp.fromMillis(run.startsAt))
+    .where("completedAt", "<", Timestamp.fromMillis(Math.min(now + 1, run.endsAt)))
+    .orderBy("completedAt"));
+  const finalized = jobs.docs.filter(job => job.get("settlementStatus") === "complete");
+  const predictions = await Promise.all(finalized.map(job => tx.get(job.ref.collection("predictions").doc(actor))));
+  const hits = predictions.flatMap((prediction, index) => prediction.get("result") &&
+    prediction.get("prediction") === prediction.get("result") ? [finalized[index].id] : []).slice(0, limit);
+
+  let changed = false;
+  for (const play of available) {
+    const previous = play.nibuichiExtraDates ?? [];
+    const room = (run.rules.extraTurns ?? 0) - (play.extraGranted ?? 0) - extraReleases(run, play, now).length;
+    const dates = hits.filter(date => !previous.includes(date)).slice(0, Math.min(room, limit - previous.length));
+    if (!dates.length) continue;
+    play.nibuichiExtraDates = [...previous, ...dates];
+    play.extraGranted = (play.extraGranted ?? 0) + dates.length;
+    play.version++;
+    for (const date of dates) {
+      const slotId = play.slotId ?? 1;
+      tx.create(ref.collection("grants").doc(`nibuichi-extra-${date}_${hash(actor)}_${slotId}`),
+        { uid: actor, slotId, kind: "extra", source: "nibuichi", eventId: date, count: 1, at: now });
+    }
+    changed = true;
+  }
+  return changed;
 }
 function assertOpen(run: Run, pointer: Snap, runId: string, now: number) {
   if (run.state !== "published" || pointer.get("runId") !== runId || now < run.startsAt ||
@@ -189,7 +225,9 @@ export const getQuest = callable(async (raw, context) => {
         latest.data() as QuestAccount, eligibility.allowedSlots, activeRun.version);
       if (activeRun.state === "published" && d.archive !== true) {
         if (slotId > eligibility.allowedSlots) reason ??= "現在この枠の参加資格がありません";
-        if (prepared.needsWrite) prepared.write();
+        const granted = !eligibility.reason && await grantNibuichiExtraDice(
+          tx, ref, activeRun, actor, prepared.plays, eligibility.allowedSlots, Date.now());
+        if (prepared.needsWrite || granted) prepared.write();
       }
       return slotView(prepared.account, prepared.plays, slotId, eligibility.allowedSlots);
     });

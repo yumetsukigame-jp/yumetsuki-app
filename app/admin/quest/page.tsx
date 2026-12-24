@@ -59,7 +59,7 @@ function numberValue(value: string, label: string) {
   return Number(value);
 }
 function newForm() {
-  return { maxTurns: "14", extraTurns: "0", workCalendar: true, psaRanking: true, rewardKind: "" as "" | "legacy" | "nanika_right" | "shipping", rewardTier: "" as "" | NanikaTier, rewardName: "", rewardImage: "", upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
+  return { maxTurns: "14", extraTurns: "0", nibuichiExtraLimit: "0", workCalendar: true, psaRanking: true, rewardKind: "" as "" | "legacy" | "nanika_right" | "shipping", rewardTier: "" as "" | NanikaTier, rewardName: "", rewardImage: "", upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
     flags: ["public"] as QuestFlag[], xText: "", accessCode: "",
     numbers: Object.fromEntries(Object.entries(recommendedNumbers).map(([key, value]) => [key, String(value)])) as Record<Numeric, string>,
     distribution: "" as "" | QuestRules["distribution"]["mode"], releaseAt: Array<string>(99).fill(""), dailyHour: "", intervalHours: "24", intervalCount: "1",
@@ -74,7 +74,7 @@ function fromRun(run: AdminRun): Form {
     rewardTier: benefit?.kind === "nanika_right" ? benefit.tier : "",
     rewardName: benefit?.kind === "shipping" ? benefit.name : "",
     rewardImage: benefit?.kind === "shipping" ? benefit.image ?? "" : "",
-    maxTurns: String(r.maxTurns), extraTurns: String(r.extraTurns ?? 0), workCalendar: r.workCalendar ?? false,
+    maxTurns: String(r.maxTurns), extraTurns: String(r.extraTurns ?? 0), nibuichiExtraLimit: String(r.nibuichiExtraLimit ?? 0), workCalendar: r.workCalendar ?? false,
     psaRanking: r.psaRanking ?? false, upperSeats: String(r.upperSeats ?? 0), lowerSeats: String(r.lowerSeats ?? 0), psaLimit: String(r.presentReward?.winnerCount ?? r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
     startsAt: localJst(run.startsAt), endsAt: localJst(run.endsAt), flags: run.publicFlags,
     xText: run.xAccountList.join("\n"), accessCode: "",
@@ -92,6 +92,10 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 99) throw new Error("使用上限は１〜99回です");
   const extraTurns = numberValue(form.extraTurns, "追加サイコロの上限");
   if (!Number.isInteger(extraTurns) || extraTurns < 0 || extraTurns > 99) throw new Error("追加上限は０〜99回です");
+  const nibuichiExtraLimit = numberValue(form.nibuichiExtraLimit, "ニブイチ的中での追加付与上限");
+  if (!Number.isInteger(nibuichiExtraLimit) || nibuichiExtraLimit < 0 || nibuichiExtraLimit > extraTurns) {
+    throw new Error("ニブイチ的中での付与上限は０から追加サイコロの上限までです");
+  }
   if (!form.distribution || !form.rescue) throw new Error("配布方式と救済の有無を明示的に選んでください");
   const numbers = Object.fromEntries(Object.entries(form.numbers).map(([key, value]) => [key, numberValue(value, numericFields[key as Numeric])])) as Record<Numeric, number>;
   const distribution: QuestRules["distribution"] = {
@@ -118,7 +122,7 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   return { title: form.title, description: form.description, thumbnail: form.thumbnail,
     startsAt: parseJstDateTime(form.startsAt).getTime(), endsAt: parseJstDateTime(form.endsAt).getTime(),
     publicFlags: form.flags, xAccountList: form.xText.split(/\r?\n/).map(line => line.trim()).filter(Boolean), accessCode: form.accessCode,
-    rules: { boardVersion, maxTurns, extraTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: winnerCount,
+    rules: { boardVersion, maxTurns, extraTurns, nibuichiExtraLimit, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: winnerCount,
       psaRanking: legacy ? form.psaRanking : true, ...(!legacy ? { presentReward } : {}),
       upperSeats: numberValue(form.upperSeats, "アド以上の最低人数"), lowerSeats: numberValue(form.lowerSeats, "保証以下の最低人数"), ...numbers, distribution, rescue } };
 }
@@ -379,7 +383,9 @@ export default function QuestAdminPage() {
           onChange={event => change("maxTurns",event.target.value)} /></label>
         <label>追加サイコロの上限（０で無効）<input type="number" min={0} max={99} required value={form.extraTurns}
           onChange={event => change("extraTurns", event.target.value)} /></label>
-        <p className={styles.small}>基本回数と追加上限は開催ごとに指定できます。通常配布は基本回数まで。追加分は管理者が全体・個別へ配布した場合だけ利用でき、救済とは別です。表示の分母は基本回数を維持します。</p>
+        <label>ニブイチ的中での追加付与上限（０で無効）<input type="number" min={0} max={Number(form.extraTurns) || 0}
+          required value={form.nibuichiExtraLimit} onChange={event => change("nibuichiExtraLimit", event.target.value)} /></label>
+        <p className={styles.small}>開催中に確定した的中１件につき各枠に１個。管理者の配布分と合わせて、各枠の追加上限まで受け取れます。</p>
         <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>
           <option value="">選択してください</option><option value="admin">管理者が全体・個別に付与</option><option value="daily">開催日から日次で１個</option><option value="interval">指定した時間ごとに指定個数を追加</option><option value="schedule">回数分の配布日時を指定</option>
         </select></label>
