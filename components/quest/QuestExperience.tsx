@@ -415,7 +415,14 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     {!selecting && <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>}
   </section>;
   return <main className={`${styles.page} ${gameMode ? styles.gamePage : ""}`}>
-    <nav className={styles.nav}>{!gameMode && <Link href="/" prefetch={false}>トップ</Link>}<Link href="/quest" prefetch={false}>開催回を選ぶ</Link><Link href="/quest/guide" prefetch={false}>遊び方</Link><Link href={`/quest/ranking?slot=${selectedSlotId}`} prefetch={false}>ランキング</Link>{!gameMode && <Link href="/quest/archive" prefetch={false}>アーカイブ</Link>}</nav>
+    <nav className={styles.nav}>
+      {rankingOnly && run && <Link href={`/quest/play/${encodeURIComponent(run.id)}?slot=${selectedSlotId}`} prefetch={false}>開催回トップ</Link>}
+      {!gameMode && !rankingOnly && <Link href="/" prefetch={false}>トップ</Link>}
+      <Link href="/quest" prefetch={false}>開催回を選ぶ</Link>
+      <Link href="/quest/guide" prefetch={false}>遊び方</Link>
+      {!rankingOnly && <Link href={`/quest/ranking?slot=${selectedSlotId}`} prefetch={false}>ランキング</Link>}
+      {!gameMode && !rankingOnly && <Link href="/quest/archive" prefetch={false}>アーカイブ</Link>}
+    </nav>
     {(!rankingOnly || !uid || !run) && <h1>{archiveId ? "過去の星務報告書" : rankingOnly ? "星務進捗ランキング" : gameMode ? run?.title ?? "ゆめつきクエスト" : "開催回を選ぶ"}</h1>}
     {(!player || rankingOnly || selecting) && <>
       {error && <p role="alert" className={styles.error}>{error}</p>}
