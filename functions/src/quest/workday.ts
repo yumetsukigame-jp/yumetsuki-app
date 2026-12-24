@@ -1,7 +1,7 @@
 import type { QuestRules } from "./types";
 
-const weekdays = ["月", "火", "水", "木", "金", "土", "日"];
-const messages = [
+export const questWeekdays = ["月", "火", "水", "木", "金", "土", "日"];
+export const questWorkMessages = [
   "今週の星務を始めます。",
   "まだ火曜ですか。足取りが重いですね。",
   "折り返しです。星でも拾って帰りましょう。",
@@ -19,8 +19,8 @@ export function questWorkday(rules: QuestRules, turn: number) {
   const stepBonus = day === 5 ? 1 : 0;
   const effect = halve ? "出目の半分だけ進む（切り上げ）" : landingBonus ? "星マスの着地報酬 ＋１" :
     stepBonus ? "１歩ごとに星 ＋１" : "";
-  return { title: `第${turn <= 7 ? "１" : "２"}週・${weekdays[day]}曜`,
-    message: turn === 9 ? "今週の火曜は、いつもどおり歩けそうです。" : messages[day],
+  return { title: `第${turn <= 7 ? "１" : "２"}週・${questWeekdays[day]}曜`,
+    message: turn === 9 ? "今週の火曜は、いつもどおり歩けそうです。" : questWorkMessages[day],
     halve, landingBonus, stepBonus, effect, festive: day === 4 || day === 6 };
 }
 export function questDieSteps(rules: QuestRules, turn: number, die: number) {

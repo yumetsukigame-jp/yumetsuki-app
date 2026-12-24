@@ -11,6 +11,8 @@
 .page a { color: #344f8b; text-decoration: underline; text-underline-offset: 3px; }
 .adminPage summary { cursor: pointer; font-weight: 700; padding: 10px 0; }
 .adminPage h2 { overflow-wrap: anywhere; }
+.settingsGroup { padding:12px; border:1px solid #dbe2ec; border-radius:10px; background:#fff; }
+.settingsGroup > summary { min-height:44px; color:#17365c; }
 .deleteDetails { border-top: 1px solid #d9a4a4; margin-top: 12px; color: #842b2b; }
 .deleteLabel { display: flex; flex-direction: column; gap: 6px; }
 .deleteLabel input { border: 1px solid #b47777; border-radius: 8px; padding: 10px; background: white; }
@@ -207,6 +209,7 @@
 .cutInImage { z-index:-2; object-fit:cover; object-position:center 38%; animation:quest-cutin-enter .42s ease-out both; }
 .mapOverlay[data-cutin="true"]::before { content:""; position:absolute; z-index:-1; inset:0; background:linear-gradient(transparent 37%,#07132c88 63%,#07132cf5); }
 .mapOverlay[data-cutin="true"] strong { color:#fff0bb; font-size:clamp(1.2rem,6vw,2rem); }
+.cutInEncouragement { font-size:clamp(.95rem,4vw,1.2rem); font-weight:700; }
 .mapOverlay[data-cutin="true"] .mapDie { width:3.2rem; height:3.2rem; transform:scale(.73); }
 @keyframes quest-cutin-enter { from { scale:1.13; opacity:.4; } to { scale:1; opacity:1; } }
 @media (prefers-reduced-motion:reduce) { .cutInImage { animation:none; } }

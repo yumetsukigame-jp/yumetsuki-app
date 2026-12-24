@@ -21,7 +21,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
   player: QuestPlayer | null; version: QuestRules["boardVersion"]; frames?: QuestStep[]; psaAvailable?: boolean;
   slotId?: number;
   tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
-  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
+  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
 }) {
   const board = questBoard(version);
   const frame = frames?.at(-1);
@@ -102,7 +102,8 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
         {overlay.kind === "dice" && <span className={styles.mapDie} aria-hidden="true">{(overlay.cutIn ? undefined : overlay.detail) ??
           <span className={styles.dieCube}>{["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"].map(face => <span key={face}>{face}</span>)}</span>}
         </span>}
-        <strong>{overlay.title}</strong>
+        {overlay.speech ? <><strong>{overlay.speech}</strong><span className={styles.cutInEncouragement}>{overlay.title}</span></>
+          : <strong>{overlay.title}</strong>}
         {(overlay.kind !== "dice" || overlay.cutIn) && overlay.detail && <small>{overlay.detail}</small>}
       </div>}
     </div>

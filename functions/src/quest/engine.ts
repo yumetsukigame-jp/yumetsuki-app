@@ -1,6 +1,7 @@
 import { questDieSteps, questWorkday } from "./workday";
 import definition from "./board-v2.json";
 import { questLevelLimit } from "./level";
+import { questTurnLimit } from "./dice";
 import type { QuestAction, QuestGroup, QuestResult, QuestRules, QuestState, QuestStep } from "./types";
 
 type Tile = {
@@ -193,7 +194,7 @@ export function advanceQuest(previous: QuestState, action: QuestAction, rules: Q
     else finishTurn(state, rules);
     return state;
   }
-  if (state.pending || state.used >= rules.maxTurns || questTile(state.tileId).kind === "finish") {
+  if (state.pending || state.used >= questTurnLimit(rules) || questTile(state.tileId).kind === "finish") {
     throw new QuestRuleError("現在はサイコロを振れません");
   }
   if (!Number.isInteger(die) || die! < 1 || die! > 6) throw new Error("サイコロの出目が不正です");

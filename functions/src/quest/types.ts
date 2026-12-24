@@ -3,6 +3,7 @@ export type QuestGroup = "top" | "upper" | "middle" | "lower";
 export type QuestRules = {
   boardVersion: "quest-board-v2" | "quest-board-v3";
   maxTurns: number;
+  extraTurns?: number;
   workCalendar?: boolean;
   psaLimit?: number;
   psaRanking?: boolean;
@@ -77,6 +78,7 @@ export type QuestDraft = {
 export type QuestPublicRun = Omit<QuestDraft, "xAccountList" | "accessCode"> & {
   id: string; version: number; state: "draft" | "published" | "settling" | "archived" | "deleting";
   adminReleased?: number;
+  extraReleased?: number;
   psaRemaining?: number;
   summary?: QuestSummary;
   rewardSnapshot?: QuestPresentReward;
@@ -85,6 +87,8 @@ export type QuestPlayer = QuestState & {
   slotId?: QuestSlotId; publicPlayId?: string;
   publicId: string; displayName: string; normalGranted: number; rescueGranted: number;
   bulkGranted?: number;
+  extraGranted?: number;
+  extraBulkGranted?: number;
   result: QuestResult | null; eligibleAt: number; eligibility: QuestFlag[];
 };
 export type QuestProgress = {

@@ -10,6 +10,8 @@ import { formatJstDateTime } from "@/app/lib/dateTime";
 import { questCall, questError, questFlags, questGroups, questSlots, type QuestView } from "@/app/lib/quest";
 import { questBoard, questGoalDistance, questNextDiceRelease, questPercent, questResult, questTile, releasedQuestDice } from "@/functions/src/quest/engine";
 import { questDieSteps, questWorkday } from "@/functions/src/quest/workday";
+import { questDiceDialogue } from "@/functions/src/quest/dialogue";
+import { questTurnLimit } from "@/functions/src/quest/dice";
 import { previewQuestRoll, PSA_FRAGMENT_TARGET } from "@/functions/src/quest/psa";
 import { QUEST_LEVEL_LIMIT, questLevelLimit } from "@/functions/src/quest/level";
 import { questPresentReward, questRewardLabel, questRewardRanked } from "@/functions/src/quest/rewards";
@@ -57,7 +59,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const [clock, setClock] = useState(0);
   const [frames, setFrames] = useState<QuestStep[]>([]);
   const [tileReward, setTileReward] = useState<{ tileId: string; index: number; points: number; label?: string } | null>(null);
-  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; festive?: boolean; cutIn?: string } | null>(null);
+  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string } | null>(null);
   const [scoreChange, setScoreChange] = useState("");
   const [boardFocus, setBoardFocus] = useState(0);
   const playArea = useRef<HTMLDivElement>(null);
@@ -161,13 +163,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         }
         if (!current()) return;
         if (action === "roll" && !retry) {
-          const day = questWorkday(run.rules, player.used + 1);
-          const cutIns = [
-            { title: "次で良い目を出す！", cutIn: "/quest/dice-cutin.jpg" },
-            { title: "１だけはダメだ……！", cutIn: "/quest/dice-cutin-prayer.jpg" },
-            { title: "星よ、力を貸して！", cutIn: "/quest/dice-cutin-starlight.jpg" },
-          ];
-          setOverlay({ ...cutIns[player.used % cutIns.length], detail: day?.message, kind: "dice", festive: day?.festive });
+          setOverlay({ ...questDiceDialogue(run.rules, player.used + 1), kind: "dice" });
         }
         const [result] = await Promise.all([
           questCall<{ player: QuestPlayer; replay: boolean; sharedFragments?: number; fragmentVersion?: number }>("actQuest", request),
@@ -279,19 +275,25 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     else router.push(`/quest/play/${encodeURIComponent(run.id)}?slot=${slotId}`, { scroll: false });
   }
   const open = !!run && !archiveId && run.state === "published" && clock >= run.startsAt && clock < run.endsAt;
-  const dueDice = run && player && open && run.rules.distribution.mode !== "admin"
+  const extraDue = run && player && open ? Math.max(0, Math.min(
+    (run.extraReleased ?? 0) - (player.extraBulkGranted ?? 0),
+    (run.rules.extraTurns ?? 0) - (player.extraGranted ?? 0))) : 0;
+  const normalDue = run && player && open && run.rules.distribution.mode !== "admin"
     ? Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, clock) - player.normalGranted)
-    : view?.dueDice ?? 0;
+    : Math.max(0, (view?.dueDice ?? 0) - (view?.dueExtraDice ?? 0));
+  const dueDice = normalDue + extraDue;
+  const availableDice = player && run ? Math.max(0, Math.min(questTurnLimit(run.rules),
+    player.normalGranted + (player.extraGranted ?? 0) + dueDice) - player.used) : 0;
   const nextRelease = run ? questNextDiceRelease(run.rules, run.startsAt, run.endsAt, clock) : null;
-  const canRoll = open && !view?.reason && !!player && !player.result && !player.pending && player.used < run.rules.maxTurns && questTile(player.tileId).kind !== "finish" &&
-    player.used < player.normalGranted + dueDice;
+  const canRoll = open && !view?.reason && !!player && !player.result && !player.pending &&
+    player.used < questTurnLimit(run.rules) && questTile(player.tileId).kind !== "finish" && availableDice > 0;
   const evaluation = player && run ? player.result ?? questResult(player, run.rules) : null;
   const grade = evaluation?.group ?? null;
   const gradeIndex = grade ? rankOrder.indexOf(grade) : -1;
   const nextGrade = gradeIndex >= 0 && gradeIndex < rankOrder.length - 1 ? rankOrder[gradeIndex + 1] : null;
   const nextScore = run && nextGrade && nextGrade !== "top" ? (nextGrade === "middle" ? run.rules.middleMin : run.rules.upperMin) - (player?.score ?? 0) : null;
   const goalDistance = player && run && !player.result ? questGoalDistance(player, run.rules.boardVersion) : null;
-  const remaining = player && run ? run.rules.maxTurns - player.used : 0;
+  const remaining = player && run ? Math.max(0, run.rules.maxTurns - player.used, availableDice) : 0;
   const levelLimit = run && player ? questLevelLimit(run.rules, player.level) : QUEST_LEVEL_LIMIT;
   const routePending = player?.pending?.kind === "branch" && (player.pending.steps > 0 || run?.rules.boardVersion === "quest-board-v3") || player?.pending?.kind === "shortcut";
   const journeyOpen = open && !!player && (remaining > 0 || routePending) && questTile(player.tileId).kind !== "finish";
@@ -310,9 +312,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     : null;
   const canRescue = open && !view?.reason && player && run.rules.rescue.enabled && !player.rescueUsed && player.rescueCredits > 0 &&
     player.used >= run.rules.rescue.fromTurn && player.score < run.rules.rescue.belowScore;
-  const completed = !!player && !player.pending && (player.used >= (run?.rules.maxTurns ?? 0) || questTile(player.tileId).kind === "finish");
+  const completed = !!player && !player.pending && ((player.used >= (run?.rules.maxTurns ?? 0) && availableDice === 0) || questTile(player.tileId).kind === "finish");
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
-  const availableDice = player && run ? Math.max(0, Math.min(run.rules.maxTurns, player.normalGranted + dueDice) - player.used) : 0;
   const progressGauge = run && player && <div className={styles.gradeProgress}>
     <div className={styles.meter} role="meter" aria-label="実績の星務達成率" aria-valuenow={questPercent(player.score, run.rules)} aria-valuemin={0} aria-valuemax={100}>
       <span className={styles.progressFill} style={{ width: `${questPercent(questTile(player.tileId).progress, run.rules)}%` }} />
@@ -489,7 +490,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <p>{player.level >= levelLimit ? "レベル上限に到達しました。星ポイントは引き続き記録されます。"
                 : `次のレベルまで星ポイント ${run.rules.levelPoints - player.starPoints % run.rules.levelPoints}`}</p>
               {forecast && <p>終了時の達成率の目安：{questPercent(forecast.low, run.rules)}〜{questPercent(forecast.high, run.rules)}%</p>}
-              <p>受け取り済み {player.normalGranted}個 ／ 配布待ちの受け取り分 {dueDice}個 ／ 今振れる分 {canRoll ? Math.max(0, player.normalGranted + dueDice - player.used) : 0}個</p>
+              <p>受け取り済み 通常{player.normalGranted}個{(run.rules.extraTurns ?? 0) > 0 && `・追加${player.extraGranted ?? 0}個`} ／ 配布待ちの受け取り分 {dueDice}個 ／ 今振れる分 {canRoll ? availableDice : 0}個</p>
               {player.result && <div className={styles.notice}>
                 <p>到達マス {questPositionLabel(player.result.tileId, run.rules.boardVersion)} ／ Lv.{player.result.level} ／ 使用{player.result.used}回</p>
                 {player.result.rescueUsed && <p>月明かりの小径を利用しました。</p>}
@@ -532,12 +533,18 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               </div>}
               {quotaMode && !player.result && <p className={styles.small}>最低人数の不足分は開催終了時に補います。</p>}
               <p className={styles.operationCounts}>使用<strong>{player.used}／{run.rules.maxTurns}回</strong> · 振れる<strong>{canRoll ? availableDice : 0}個</strong></p>
+              {(run.rules.extraTurns ?? 0) > 0 && <p className={styles.small}>
+                基本{run.rules.maxTurns}回・追加上限{run.rules.extraTurns}回 ／ 追加受取{player.extraGranted ?? 0}個
+                {player.used > run.rules.maxTurns && ` ／ 追加${player.used - run.rules.maxTurns}回を使用`}
+              </p>}
               {!pending && (player.result ? <p className={styles.completion}>結果が確定しました。</p>
                 : settling ? <p className={styles.completion}>結果を集計中</p>
                 : clock < run.startsAt ? <p>開催開始前です。</p>
                 : !player.pending && completed ? <p className={styles.completion}>{questTile(player.tileId).kind === "finish"
                   ? `星見の塔に到着 · 現在は${questGroups[grade!]}`
-                  : `${run.rules.maxTurns}回の旅を完了 · 現在は${questGroups[grade!]}`}</p> : null)}
+                  : (run.rules.extraTurns ?? 0) > 0
+                    ? `${run.rules.maxTurns}回の基本分を完了${player.used < questTurnLimit(run.rules) ? " · 追加配布があれば開催終了まで続けられます" : ""} · 現在は${questGroups[grade!]}`
+                    : `${run.rules.maxTurns}回の旅を完了 · 現在は${questGroups[grade!]}`}</p> : null)}
               {psaStatus}
             </div>
               {canRoll && workday && <div className={styles.workday} data-festive={workday.festive}>
@@ -601,8 +608,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       {!player && !rankingOnly && !selecting && !gameMode && <QuestBoard player={null} version={run?.rules.boardVersion ?? "quest-board-v3"} />}
       {uid && !selecting && <QuestRanking key={`${run.id}:${selectedSlotId}:${player?.version ?? 0}`} slotId={selectedSlotId} run={run} archive={!!archiveId} compact={gameMode} />}
       {run.summary && <section className={styles.panel}><h2>開催全体の星務報告</h2>
-        <p>参加アカウント {run.summary.accounts ?? run.summary.total}人 ／ 全プレイ {run.summary.plays ?? run.summary.total}枠 ／ {run.rules.maxTurns}回使用 {run.summary.completed}枠</p>
-        <div className={styles.report}><table><thead><tr><th>グループ</th><th>全プレイ枠</th><th>{run.rules.maxTurns}回使用枠のみ</th></tr></thead><tbody>
+        <p>参加アカウント {run.summary.accounts ?? run.summary.total}人 ／ 全プレイ {run.summary.plays ?? run.summary.total}枠 ／ {run.rules.maxTurns}回{(run.rules.extraTurns ?? 0) > 0 ? "以上" : ""}使用 {run.summary.completed}枠</p>
+        <div className={styles.report}><table><thead><tr><th>グループ</th><th>全プレイ枠</th><th>{run.rules.maxTurns}回{(run.rules.extraTurns ?? 0) > 0 ? "以上" : ""}使用枠のみ</th></tr></thead><tbody>
           {rankOrder.map(group => <tr key={group}><th>{questGroups[group]}</th>
             <td>{run.summary!.groups[group]}枠</td><td>{run.summary!.completedGroups[group]}枠</td></tr>)}
         </tbody></table></div>

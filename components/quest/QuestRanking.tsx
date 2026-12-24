@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { QUEST_BOARD, questPercent } from "@/functions/src/quest/engine";
+import { questTurnLimit } from "@/functions/src/quest/dice";
 import type { QuestProgress, QuestPublicRun } from "@/functions/src/quest/types";
 import { questCall, questError, type QuestRankingData } from "@/app/lib/quest";
 import styles from "./quest.module.css";
@@ -66,7 +67,9 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
       setBusy(true); setData(null); setError(""); setTurn(event.target.value);
     }} disabled={busy}>
       <option value="">現在の進捗</option>
-      {Array.from({ length: run.rules.maxTurns }, (_, index) => <option key={index} value={index + 1}>{index + 1}回使用した時点</option>)}
+      {Array.from({ length: questTurnLimit(run.rules) }, (_, index) => <option key={index} value={index + 1}>
+        {index + 1}回使用した時点{index >= run.rules.maxTurns ? `（追加${index + 1 - run.rules.maxTurns}回）` : ""}
+      </option>)}
     </select></label>}
     {kind === "progress" && <div className={styles.routes} aria-label="舞台別のプレイ枠数">
       {data?.stages.map(({ stage, count }) => <div key={stage} style={{

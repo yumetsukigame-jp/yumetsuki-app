@@ -1,6 +1,7 @@
 import { advanceQuest, questResult, questTile } from "./engine";
 import { initialQuestState } from "./engine";
 import { applyQuestPsa } from "./psa";
+import { questTurnLimit } from "./dice";
 import { questPresentReward, questRewardRanked } from "./rewards";
 import type { QuestRules, QuestSimulation, QuestState } from "./types";
 
@@ -58,6 +59,7 @@ export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSi
   return result;
 }
 export function forecastQuest(initial: QuestState, rules: QuestRules, totalTurns: number, seed = 7) {
+  totalTurns = Math.min(totalTurns, questTurnLimit(rules));
   const random = questRandom(seed), scores: number[] = [];
   const groups = { lower: 0, middle: 0, upper: 0, top: 0 };
   const resolveForecast = (state: QuestState) => {

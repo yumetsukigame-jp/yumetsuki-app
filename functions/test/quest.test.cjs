@@ -11,6 +11,52 @@ const { QUEST_LEVEL_LIMIT, questLevelLimit } = require("../lib/quest/level");
 const state = (overrides = {}) => ({ ...initialQuestState(), ...overrides });
 const roll = (s, die) => advanceQuest(s, "roll", rules, die);
 
+test("bonus allowance validates variable base and extra limits without changing legacy rules", () => {
+  const { questTurnLimit } = require("../lib/quest/dice");
+  const draft = { title: "Bonus", description: "", thumbnail: "/quest/image.jpg", startsAt: 1, endsAt: 1000,
+    publicFlags: ["public"], xAccountList: [], accessCode: "", rules: { ...rules, maxTurns: 7,
+      rescue: { ...rules.rescue, fromTurn: 1, simulationTurn: 1 } } };
+  assert.equal(questTurnLimit(validateQuestDraft(draft).rules), 7);
+  assert.equal(validateQuestDraft(draft).rules.extraTurns, undefined);
+  for (const extraTurns of [0, 5, 99]) {
+    const configured = validateQuestDraft({ ...draft, rules: { ...draft.rules, extraTurns } }).rules;
+    assert.equal(questTurnLimit(configured), 7 + extraTurns);
+  }
+  for (const extraTurns of [-1, 100, 0.5, "5", null]) {
+    assert.throws(() => validateQuestDraft({ ...draft, rules: { ...draft.rules, extraTurns } }));
+  }
+});
+test("engine supports 16/14 and variable bonus caps but does not extend the finish tile or rescue uses", () => {
+  for (const [maxTurns, extraTurns] of [[14, 2], [7, 5], [99, 99]]) {
+    const configured = { ...rules, maxTurns, extraTurns };
+    const last = advanceQuest(state({ used: maxTurns + extraTurns - 1 }), "roll", configured, 1);
+    assert.equal(last.used, maxTurns + extraTurns);
+    assert.throws(() => advanceQuest(last, "roll", configured, 1));
+    assert.throws(() => advanceQuest(state({ tileId: "s4-08" }), "roll", configured, 1));
+    const rescued = advanceQuest(state({ used: maxTurns + extraTurns, rescueCredits: 1, score: 0 }),
+      "rescue", configured);
+    assert.equal(rescued.used, maxTurns + extraTurns);
+    assert.equal(rescued.rescueCredits, 0);
+  }
+  assert.throws(() => advanceQuest(state({ used: 14 }), "roll", rules, 1));
+});
+test("optional bonus allowance never increases normal automatic releases or baseline simulation", () => {
+  for (const distribution of [
+    { mode: "daily", releaseAt: [], dailyStartHourJst: 6 },
+    { mode: "schedule", releaseAt: [1, 2, 3, 4, 5, 6, 7], dailyStartHourJst: 6 },
+    { mode: "interval", releaseAt: [], dailyStartHourJst: 6, intervalHours: 1, intervalCount: 3 },
+  ]) {
+    const configured = { ...rules, maxTurns: 7, extraTurns: 5, distribution };
+    assert.equal(releasedQuestDice(configured, 1, 100 * 86400000, 99 * 86400000), 7);
+    assert.equal(questReleaseKeys(configured, 1, 100 * 86400000, 99 * 86400000).length, 7);
+    assert.equal(questNextDiceRelease(configured, 1, 100 * 86400000, 99 * 86400000), null);
+  }
+  assert.deepEqual(simulateQuest({ ...rules, extraTurns: 5 }, 100), simulateQuest(rules, 100));
+  assert.notDeepEqual(forecastQuest(state(), { ...rules, extraTurns: 5 }, 19), forecastQuest(state(), rules, 14));
+  assert.deepEqual(forecastQuest(state(), { ...rules, extraTurns: 5 }, 200),
+    forecastQuest(state(), { ...rules, extraTurns: 5 }, 19));
+});
+
 test("present ranking simulations count eligibility without claiming a fixed quota or legacy reservation", () => {
   const ranked = simulateQuest({ ...rules, psaLimit: 2, psaRanking: true,
     presentReward: { winnerCount: 2, selection: "fragment_rank", benefit: { kind: "shipping", name: "Fixture" } } }, 200);

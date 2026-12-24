@@ -15,6 +15,7 @@ export type QuestView = {
   player: QuestPlayer | null;
   reason?: string | null;
   dueDice?: number;
+  dueExtraDice?: number;
   serverNow: number;
   forecast?: { low: number; median: number; high: number; policy: string; samples: number; groups?: Record<keyof typeof questGroups, number> } | null;
   allowedSlots?: number;

@@ -150,6 +150,177 @@ async function act(slot, requestId, action = "roll") {
   const version = data.get(playPath(slot)).version;
   return call(quest, "actQuest", { runId: "run", slotId: slot, version, requestId, action }, "a");
 }
+const bonusGrant = (grantId, count = 1, slotId = 1) => ({ runId: "run", uid: "a", slotId, kind: "extra",
+  count, reason: "Bonus fixture", grantId });
+const bonusBulk = (grantId, count = 1, expectedTotal = 0) => ({ runId: "run", kind: "extra",
+  count, reason: "Bonus fixture", grantId, expectedTotal });
+test("16/14 requires explicit bonus dice, preserves normal entitlement and accepts bonus turn rankings", async () => {
+  openFixture(); data.get(runRef).rules.extraTurns = 2;
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await act(1, "base-sync", "sync");
+  seedPlay(1, { used: 14, tileId: "s1-00" });
+  await assert.rejects(act(1, "no-bonus"), e => e.code === "failed-precondition");
+  await call(quest, "grantQuest", bonusGrant("two-bonus", 2));
+  await act(1, "fifteenth"); await act(1, "sixteenth");
+  assert.equal(data.get(playPath(1)).used, 16);
+  assert.equal(data.get(playPath(1)).normalGranted, 14);
+  assert.equal(data.get(playPath(1)).extraGranted, 2);
+  await assert.rejects(act(1, "seventeenth"), e => e.code === "failed-precondition");
+  const ranking = await call(quest, "listQuestProgress", { runId: "run", turn: 16 }, "a");
+  assert.equal(ranking.items[0].used, 16);
+  await assert.rejects(call(quest, "listQuestProgress", { runId: "run", turn: 17 }, "a"),
+    e => e.code === "invalid-argument");
+  await finalize();
+  assert.equal(data.get(runRef).summary.completed, 1);
+  assert.equal(data.get(playPath(1)).result.used, 16);
+});
+test("bonus bulk and individual grants work in every mode with variable independent per-slot caps", async () => {
+  for (const mode of ["admin", "schedule", "daily", "interval"]) {
+    openFixture();
+    const root = data.get(runRef);
+    Object.assign(root.rules, { maxTurns: 7, extraTurns: 5, distribution: { mode, dailyStartHourJst: 6,
+      releaseAt: mode === "schedule" ? Array(7).fill(root.startsAt) : [],
+      ...(mode === "interval" ? { intervalHours: 1, intervalCount: 7 } : {}) } });
+    root.startsAt = Date.now() - 10 * 86400000;
+    root.adminReleased = 7;
+    await call(quest, "joinQuest", { runId: "run" }, "a");
+    await call(quest, "grantQuest", bonusGrant("personal", 2, 1));
+    await call(quest, "adminReleaseQuestDice", bonusBulk("global", 3));
+    await assert.rejects(call(quest, "grantQuest", bonusGrant("pending-over-cap", 1, 1)),
+      e => e.code === "failed-precondition");
+    for (const slotId of [1, 2, 3]) {
+      const before = data.get(playPath(slotId)).version;
+      const view = await call(quest, "getQuest", { slotId }, "a");
+      assert.equal(view.dueDice, 10); assert.equal(view.dueExtraDice, 3);
+      assert.equal(view.player.version, before);
+      await act(slotId, `sync-${slotId}`, "sync");
+      assert.equal(data.get(playPath(slotId)).normalGranted, 7);
+      assert.equal(data.get(playPath(slotId)).extraBulkGranted, 3);
+      assert.equal(data.get(playPath(slotId)).extraGranted, slotId === 1 ? 5 : 3);
+    }
+    await call(quest, "grantQuest", bonusGrant("slot-two-personal", 2, 2));
+    await call(quest, "adminReleaseQuestDice", bonusBulk("more-global", 2, 3));
+    assert.equal((await call(quest, "getQuest", { slotId: 1 }, "a")).dueExtraDice, 0);
+    assert.equal((await call(quest, "getQuest", { slotId: 2 }, "a")).dueExtraDice, 0);
+    assert.equal((await call(quest, "getQuest", { slotId: 3 }, "a")).dueExtraDice, 2);
+    seedPlay(3, { used: 11, tileId: "s1-00" });
+    await act(3, "receive-on-roll");
+    assert.equal(data.get(playPath(3)).used, 12);
+    assert.equal(data.get(playPath(3)).extraGranted, 5);
+    assert.equal(data.get(playPath(3)).extraBulkGranted, 5);
+    assert.equal(data.get(playPath(1)).used, 0); assert.equal(data.get(playPath(2)).used, 0);
+    assert.equal(data.get(playPath(3)).rescueGranted, 0);
+    await assert.rejects(call(quest, "grantQuest", bonusGrant("personal-over-cap", 1, 3)));
+    await assert.rejects(call(quest, "adminReleaseQuestDice", bonusBulk("bulk-over-cap", 1, 5)));
+    if (mode !== "admin") {
+      await assert.rejects(call(quest, "grantQuest", { ...bonusGrant("normal"), kind: "normal" }));
+      await assert.rejects(call(quest, "adminReleaseQuestDice", { ...bonusBulk("normal"), kind: "normal" }));
+    }
+    assert.equal(root.rules.maxTurns, 7);
+  }
+});
+test("bonus receipts bind all inputs, serialize retries and cannot collide with legacy normal receipts", async () => {
+  openFixture(); Object.assign(data.get(runRef), { adminReleased: 0, extraReleased: 0 });
+  data.get(runRef).rules.extraTurns = 5;
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  const individual = bonusGrant("individual", 2, 2);
+  retry = true;
+  const personal = await Promise.all([call(quest, "grantQuest", individual), call(quest, "grantQuest", individual)]);
+  assert.deepEqual(personal.map(r => r.granted), [true, false]);
+  for (const change of [{ count: 1 }, { slotId: 3 }, { kind: "normal" }, { reason: "Different" }]) {
+    await assert.rejects(call(quest, "grantQuest", { ...individual, ...change }), e => e.code === "already-exists");
+  }
+  const bulk = bonusBulk("bulk", 3);
+  await assert.rejects(call(quest, "adminReleaseQuestDice", { ...bulk, kind: null }), e => e.code === "invalid-argument");
+  retry = true;
+  const global = await Promise.all([call(quest, "adminReleaseQuestDice", bulk), call(quest, "adminReleaseQuestDice", bulk)]);
+  assert.deepEqual(global.map(r => r.granted), [true, false]);
+  assert.ok(global.every(r => r.releasedTotal === 3 && r.count === 3 && r.kind === "extra"));
+  for (const change of [{ count: 2 }, { expectedTotal: 1 }, { kind: "normal" }, { reason: "Different" }]) {
+    await assert.rejects(call(quest, "adminReleaseQuestDice", { ...bulk, ...change }), e => e.code === "already-exists");
+  }
+  await assert.rejects(call(quest, "adminReleaseQuestDice", bonusBulk("stale", 1, 0)), e => e.code === "aborted");
+  const old = { runId: "run", grantId: "legacy-bulk", count: 1, reason: "Legacy", expectedTotal: 0 };
+  data.set(`${runRef}/grants/bulk_legacy-bulk`, { kind: "normal", count: 1, releasedTotal: 1,
+    fingerprint: require("node:crypto").createHash("sha256").update(JSON.stringify([1, "Legacy", 0])).digest("hex") });
+  assert.equal((await call(quest, "adminReleaseQuestDice", old)).granted, false);
+  assert.equal((await call(quest, "adminReleaseQuestDice", { ...old, kind: "normal" })).granted, false);
+  await assert.rejects(call(quest, "adminReleaseQuestDice", { ...old, kind: "extra" }), e => e.code === "already-exists");
+  const version = data.get(playPath(2)).version;
+  const syncRequest = { runId: "run", slotId: 2, version, requestId: "bonus-sync", action: "sync" };
+  retry = true;
+  await call(quest, "actQuest", syncRequest, "a"); await call(quest, "actQuest", syncRequest, "a");
+  assert.equal(data.get(playPath(2)).extraGranted, 5);
+  assert.equal(data.get(playPath(2)).extraBulkGranted, 3);
+  assert.equal(data.get(playPath(1)).extraGranted, undefined);
+  const received = [...data.entries()].filter(([path, grant]) =>
+    path.startsWith(`${runRef}/grants/extra-bulk-`) && grant.slotId === 2);
+  assert.equal(received.length, 3); assert.ok(received.every(([, grant]) => grant.kind === "extra"));
+  const reads = copy([...data]); committedWrites = 0;
+  const view = await call(quest, "getQuest", { slotId: 2 }, "a");
+  assert.equal(view.dueDice, 0); assert.equal(view.dueExtraDice, 0);
+  assert.equal(committedWrites, 0); assert.deepEqual([...data], reads);
+});
+test("forecast includes only actual granted or due bonuses, without consuming them on reads", async () => {
+  openFixture(); data.get(runRef).rules.extraTurns = 5;
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  const { forecastQuest } = require("../lib/quest/simulation");
+  const read = () => call(quest, "getQuest", {}, "a");
+  let view = await read();
+  assert.deepEqual(view.forecast, forecastQuest(view.player, data.get(runRef).rules, 14));
+  await call(quest, "grantQuest", bonusGrant("personal", 1));
+  await call(quest, "adminReleaseQuestDice", bonusBulk("global", 2));
+  const before = copy([...data]); committedWrites = 0;
+  view = await read();
+  assert.equal(view.dueDice, 16); assert.equal(view.dueExtraDice, 2);
+  assert.deepEqual(view.forecast, forecastQuest(view.player, data.get(runRef).rules, 17));
+  assert.equal(committedWrites, 0); assert.deepEqual([...data], before);
+  await act(1, "forecast-sync", "sync");
+  view = await read();
+  assert.equal(view.dueDice, 0); assert.equal(view.dueExtraDice, 0);
+  assert.deepEqual(view.forecast, forecastQuest(view.player, data.get(runRef).rules, 17));
+  data.get(runRef).endsAt = Date.now() - 1;
+  view = await read();
+  assert.equal(view.forecast, null); assert.equal(view.dueDice, 0); assert.equal(view.dueExtraDice, 0);
+  await assert.rejects(call(quest, "adminReleaseQuestDice", bonusBulk("ended", 1, 2)));
+  await assert.rejects(call(quest, "grantQuest", bonusGrant("ended")));
+});
+test("missing extra allowance keeps legacy published and archived runs unchanged", async () => {
+  openFixture(); await call(quest, "joinQuest", { runId: "run" }, "a");
+  await act(1, "legacy-sync", "sync"); seedPlay(1, { used: 14 });
+  await assert.rejects(act(1, "over-base"));
+  await assert.rejects(call(quest, "grantQuest", bonusGrant("unsupported")));
+  await assert.rejects(call(quest, "adminReleaseQuestDice", bonusBulk("unsupported")));
+  const before = copy([...data]); committedWrites = 0;
+  const live = await call(quest, "getQuest", {}, "a");
+  assert.equal(live.run.extraReleased, 0); assert.equal(live.run.rules.extraTurns, undefined);
+  assert.equal(live.player.extraGranted, undefined); assert.equal(live.dueExtraDice, 0);
+  assert.equal(committedWrites, 0); assert.deepEqual([...data], before);
+  await finalize();
+  const archived = copy([...data]); committedWrites = 0;
+  const view = await call(quest, "getQuest", { runId: "run", archive: true }, "a");
+  assert.equal(view.run.rules.extraTurns, undefined); assert.equal(view.player.used, 14);
+  assert.equal(view.dueExtraDice, 0); assert.equal(committedWrites, 0);
+  assert.deepEqual([...data], archived);
+});
+test("bonus stage-four arrival clears only that play's contribution and finished tiles cannot use bonuses", async () => {
+  openFixture(); data.get(runRef).rules.extraTurns = 3;
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  for (const slotId of [1, 2, 3]) {
+    seedPlay(slotId, { used: 14, normalGranted: 14, bulkGranted: 14, psaFragments: slotId });
+    await call(quest, "grantQuest", bonusGrant(`personal-${slotId}`, 3, slotId));
+  }
+  seedPlay(2, { tileId: "s3-20", reachedStages: [1, 2, 3] });
+  const arrived = await act(2, "bonus-stage-four");
+  assert.equal(arrived.player.used, 15); assert.equal(arrived.player.psaFragments, 0);
+  assert.equal(arrived.sharedFragments, 4); assert.deepEqual(arrived.slots.map(s => s.psaFragments), [1, 0, 3]);
+  seedPlay(3, { tileId: "s4-08", reachedStages: [1, 2, 3, 4] });
+  await assert.rejects(act(3, "bonus-at-finish"), e => e.code === "failed-precondition");
+  assert.equal(data.get(playPath(3)).used, 14);
+  await finalize();
+  await assert.rejects(act(2, "bonus-after-result"), e => e.code === "failed-precondition");
+});
+
 test("slot authorization counts matching rows, retains duplicates, and validates numeric slots server-side", async () => {
   for (let count = 0; count <= 4; count++) {
     openFixture(Array(count).fill("＠a @A annotation"));

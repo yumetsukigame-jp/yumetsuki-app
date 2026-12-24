@@ -30,7 +30,7 @@ const recommendedNumbers: Record<Numeric, number> = {
 };
 type AdminRun = QuestPublicRun & { xAccountList: string[]; simulation: QuestSimulation[] | null; simulatedVersion: number | null };
 type Listing = { items: AdminRun[]; nextCursor: string | null };
-type BulkRequest = { runId: string; grantId: string; count: number; reason: string; expectedTotal: number };
+type BulkRequest = { runId: string; grantId: string; count: number; reason: string; expectedTotal: number; kind?: "normal" | "extra" };
 type DeleteRequest = { runId: string; version: number; title: string; confirmed: true };
 const runStates = { draft: "下書き", published: "公開中", settling: "集計中", archived: "アーカイブ", deleting: "削除中" };
 const deleteKey = () => `quest-delete-request:${auth.currentUser?.uid}`;
@@ -46,7 +46,8 @@ const bulkKey = (runId: string) => `quest-bulk-request:${auth.currentUser?.uid}:
 function savedBulkRequest(runId: string): BulkRequest | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(bulkKey(runId)) ?? "null");
-    return value?.runId === runId && typeof value.grantId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value.grantId) &&
+    return value?.runId === runId && (value.kind === undefined || value.kind === "normal" || value.kind === "extra") &&
+      typeof value.grantId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value.grantId) &&
       Number.isInteger(value.count) && value.count >= 1 && value.count <= 99 &&
       Number.isInteger(value.expectedTotal) && value.expectedTotal >= 0 && value.expectedTotal <= 99 &&
       typeof value.reason === "string" && value.reason.trim().length > 0 && value.reason.length <= 500 ? value : null;
@@ -58,7 +59,7 @@ function numberValue(value: string, label: string) {
   return Number(value);
 }
 function newForm() {
-  return { maxTurns: "14", workCalendar: true, psaRanking: true, rewardKind: "" as "" | "legacy" | "nanika_right" | "shipping", rewardTier: "" as "" | NanikaTier, rewardName: "", rewardImage: "", upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
+  return { maxTurns: "14", extraTurns: "0", workCalendar: true, psaRanking: true, rewardKind: "" as "" | "legacy" | "nanika_right" | "shipping", rewardTier: "" as "" | NanikaTier, rewardName: "", rewardImage: "", upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
     flags: ["public"] as QuestFlag[], xText: "", accessCode: "",
     numbers: Object.fromEntries(Object.entries(recommendedNumbers).map(([key, value]) => [key, String(value)])) as Record<Numeric, string>,
     distribution: "" as "" | QuestRules["distribution"]["mode"], releaseAt: Array<string>(99).fill(""), dailyHour: "", intervalHours: "24", intervalCount: "1",
@@ -73,7 +74,8 @@ function fromRun(run: AdminRun): Form {
     rewardTier: benefit?.kind === "nanika_right" ? benefit.tier : "",
     rewardName: benefit?.kind === "shipping" ? benefit.name : "",
     rewardImage: benefit?.kind === "shipping" ? benefit.image ?? "" : "",
-    maxTurns: String(r.maxTurns), workCalendar: r.workCalendar ?? false, psaRanking: r.psaRanking ?? false, upperSeats: String(r.upperSeats ?? 0), lowerSeats: String(r.lowerSeats ?? 0), psaLimit: String(r.presentReward?.winnerCount ?? r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
+    maxTurns: String(r.maxTurns), extraTurns: String(r.extraTurns ?? 0), workCalendar: r.workCalendar ?? false,
+    psaRanking: r.psaRanking ?? false, upperSeats: String(r.upperSeats ?? 0), lowerSeats: String(r.lowerSeats ?? 0), psaLimit: String(r.presentReward?.winnerCount ?? r.psaLimit ?? 0), title: run.title, description: run.description, thumbnail: run.thumbnail,
     startsAt: localJst(run.startsAt), endsAt: localJst(run.endsAt), flags: run.publicFlags,
     xText: run.xAccountList.join("\n"), accessCode: "",
     numbers: Object.fromEntries(Object.keys(numericFields).map(key => [key, String(r[key as Numeric])])) as Record<Numeric, string>,
@@ -88,6 +90,8 @@ function fromRun(run: AdminRun): Form {
 function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDraft {
   const maxTurns = numberValue(form.maxTurns, "使用上限");
   if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 99) throw new Error("使用上限は１〜99回です");
+  const extraTurns = numberValue(form.extraTurns, "追加サイコロの上限");
+  if (!Number.isInteger(extraTurns) || extraTurns < 0 || extraTurns > 99) throw new Error("追加上限は０〜99回です");
   if (!form.distribution || !form.rescue) throw new Error("配布方式と救済の有無を明示的に選んでください");
   const numbers = Object.fromEntries(Object.entries(form.numbers).map(([key, value]) => [key, numberValue(value, numericFields[key as Numeric])])) as Record<Numeric, number>;
   const distribution: QuestRules["distribution"] = {
@@ -114,7 +118,7 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   return { title: form.title, description: form.description, thumbnail: form.thumbnail,
     startsAt: parseJstDateTime(form.startsAt).getTime(), endsAt: parseJstDateTime(form.endsAt).getTime(),
     publicFlags: form.flags, xAccountList: form.xText.split(/\r?\n/).map(line => line.trim()).filter(Boolean), accessCode: form.accessCode,
-    rules: { boardVersion, maxTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: winnerCount,
+    rules: { boardVersion, maxTurns, extraTurns, workCalendar: maxTurns === 14 && form.workCalendar, psaLimit: winnerCount,
       psaRanking: legacy ? form.psaRanking : true, ...(!legacy ? { presentReward } : {}),
       upperSeats: numberValue(form.upperSeats, "アド以上の最低人数"), lowerSeats: numberValue(form.lowerSeats, "保証以下の最低人数"), ...numbers, distribution, rescue } };
 }
@@ -128,7 +132,7 @@ export default function QuestAdminPage() {
   const [confirmed, setConfirmed] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [grant, setGrant] = useState({ uid: "", slotId: "1", grantId: "", kind: "normal", count: "", reason: "" });
-  const [bulk, setBulk] = useState({ count: "1", reason: "通常サイコロの全体配布" });
+  const [bulk, setBulk] = useState({ kind: "normal" as "normal" | "extra", count: "1", reason: "通常サイコロの全体配布" });
   const [pendingBulk, setPendingBulk] = useState<BulkRequest | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DeleteRequest | null>(null);
   const [deleteTitle, setDeleteTitle] = useState("");
@@ -136,6 +140,9 @@ export default function QuestAdminPage() {
   const [menuMode, setMenuMode] = useState<QuestMenuMode>("admin");
   const editable = !selected || selected.state === "draft";
   const currentBulk = pendingBulk?.runId === selected?.id ? pendingBulk : null;
+  const bulkKind = currentBulk?.kind ?? bulk.kind;
+  const bulkLimit = selected ? bulkKind === "extra" ? selected.rules.extraTurns ?? 0 : selected.rules.maxTurns : 0;
+  const bulkReleased = selected ? bulkKind === "extra" ? selected.extraReleased ?? 0 : selected.adminReleased ?? 0 : 0;
   const publishBlockers = [
     dirty ? "変更した開催設定を下書き保存してください。" : null,
     !confirmed ? "下の設定確認にチェックしてください。" : null,
@@ -169,7 +176,9 @@ export default function QuestAdminPage() {
     setDeleteTitle("");
     const pending = savedBulkRequest(run.id);
     setPendingBulk(pending);
-    setBulk({ count: String(pending?.count ?? 1), reason: pending?.reason ?? "通常サイコロの全体配布" });
+    const kind = pending ? pending.kind ?? "normal" : run.rules.distribution.mode === "admin" ? "normal" : "extra";
+    setBulk({ kind, count: String(pending?.count ?? 1), reason: pending?.reason ??
+      (kind === "extra" ? "追加サイコロの全体配布" : "通常サイコロの全体配布") });
   }
   async function refreshSelected(id: string) {
     const [, value] = await Promise.all([load(), questCall<Listing>("adminListQuest", { runId: id })]);
@@ -216,9 +225,10 @@ export default function QuestAdminPage() {
     const run = selected;
     if (!run) return;
     await work(async () => {
-      if (!currentBulk && !window.confirm("開催全体のサイコロ配布数を進めます。途中参加者にも配布済み分を渡し、個別付与分との合計は開催の使用上限までです。実行しますか？")) return;
+      if (!currentBulk && !window.confirm(`${bulkKind === "extra" ? "追加" : "通常"}サイコロを全体へ配布します。個別分との合計は各枠${bulkLimit}個までです。実行しますか？`)) return;
       const request: BulkRequest = currentBulk ?? { runId: run.id, grantId: crypto.randomUUID(),
-        count: numberValue(bulk.count, "全体への配布数"), reason: bulk.reason.trim(), expectedTotal: run.adminReleased ?? 0 };
+        ...(bulkKind === "extra" ? { kind: "extra" as const } : {}),
+        count: numberValue(bulk.count, "全体への配布数"), reason: bulk.reason.trim(), expectedTotal: bulkReleased };
       setPendingBulk(request);
       try { sessionStorage.setItem(bulkKey(run.id), JSON.stringify(request)); } catch { /* Keep the same request in memory if storage is unavailable. */ }
       let result: { granted: boolean; releasedTotal: number; count: number };
@@ -234,7 +244,7 @@ export default function QuestAdminPage() {
       clearBulkRequest(run.id);
       await refreshSelected(run.id);
       setStatus(result.granted
-        ? `全体へ${result.count}個配布しました（累計${result.releasedTotal}／${run.rules.maxTurns}個）。`
+        ? `全体へ${result.count}個配布しました（${bulkKind === "extra" ? "追加" : "通常"}累計${result.releasedTotal}／${bulkLimit}個）。`
         : "この配布IDは反映済みです。追加の付与はしていません。");
     });
   }
@@ -250,6 +260,15 @@ export default function QuestAdminPage() {
       setImages(previous => [...new Set([...previous, ...urls.filter((url): url is string => !!url)])]);
     });
   }
+  const pastRuns = listing?.items.filter(run => run.state === "archived" ||
+    (run.endsAt <= Date.now() && !["draft", "settling", "deleting"].includes(run.state))) ?? [];
+  function runRow(run: AdminRun) {
+    return <li key={run.id} className={selected?.id === run.id ? styles.ownRow : undefined}>
+      <strong>{run.title} ／ {runStates[run.state]}</strong>
+      <small>終了 {formatJstDateTime(new Date(run.endsAt))}</small>
+      <button disabled={busy} onClick={() => pick(run)}>この開催を選択</button>
+    </li>;
+  }
   return <main className={`${styles.page} ${styles.adminPage}`}>
     <nav className={styles.nav}><Link href="/admin">管理者トップ</Link><Link href="/quest">利用者画面</Link><Link href="/quest/guide">遊び方</Link></nav>
     <h1>ゆめつきクエスト 開催管理</h1>
@@ -261,10 +280,10 @@ export default function QuestAdminPage() {
       <button disabled={busy} onClick={() => void deleteRun(pendingDelete)}>削除を再開・確認</button></div>}
     <section id="quest-runs" className={styles.panel}><h2>開催一覧</h2>
       <button disabled={busy} onClick={() => { setSelected(null); setForm(newForm()); setDirty(false); setConfirmed(false); }}>新しい開催を作る</button>
-      <ul className={styles.ranking}>{listing?.items.map(run => <li key={run.id} className={selected?.id === run.id ? styles.ownRow : undefined}>
-        <strong>{run.title} ／ {runStates[run.state]}</strong>
-        <small>終了 {formatJstDateTime(new Date(run.endsAt))}</small>
-        <button disabled={busy} onClick={() => pick(run)}>この開催を選択</button></li>)}</ul>
+      <ul className={styles.ranking}>{listing?.items.filter(run => !pastRuns.includes(run)).map(runRow)}</ul>
+      <details className={styles.settingsGroup}><summary>過去の開催（{pastRuns.length}件）</summary>
+        <ul className={styles.ranking}>{pastRuns.map(runRow)}</ul>
+      </details>
       {listing?.nextCursor && <button disabled={busy} onClick={() => void work(async () => { await load(listing.nextCursor!); })}>さらに20件</button>}
       <button disabled={busy} onClick={() => void work(async () => { await load(); })}>一覧を更新</button>
     </section>
@@ -280,7 +299,10 @@ export default function QuestAdminPage() {
     </section>}
     <details id="quest-settings" className={styles.panel} open={editable}>
     <summary>開催設定</summary>
-    <form className={styles.form} onSubmit={event => {
+    <form className={styles.form} onInvalid={event => {
+      let details = (event.target as HTMLElement).closest("details");
+      while (details) { details.open = true; details = details.parentElement?.closest("details") ?? null; }
+    }} onSubmit={event => {
       event.preventDefault();
       void work(async () => {
         const result = await questCall<{ runId: string; version: number }>("adminSaveQuest", {
@@ -292,17 +314,19 @@ export default function QuestAdminPage() {
       <h2>{selected ? `${selected.title} の設定` : "新規開催の設定"}</h2>
       {selected && <p className={styles.small}>版 {selected.version}。{editable ? "限定コードは保存しません。再保存時に入力してください。" : "公開後の設定は閲覧のみです。"}</p>}
       <fieldset disabled={busy || !editable} className={styles.form}>
+        <h3>基本情報</h3>
         <label>開催名<input required maxLength={120} value={form.title} onChange={event => change("title", event.target.value)} /></label>
         <label>開催の説明<textarea maxLength={2000} value={form.description} onChange={event => change("description", event.target.value)} /></label>
         <div className={styles.fields}><label>開始日時（日本時間）<input type="datetime-local" required value={form.startsAt} onChange={event => change("startsAt", event.target.value)} /></label>
           <label>終了日時（日本時間）<input type="datetime-local" required value={form.endsAt} onChange={event => change("endsAt", event.target.value)} /></label></div>
-        <h3>サムネイル画像</h3>
+        <details className={styles.settingsGroup}><summary>サムネイル画像（変更する場合）</summary>
         <div className={styles.imageChoices}>{[...new Set([form.thumbnail, ...images])].map(url => <button key={url} type="button" aria-label={`画像を選択 ${url.split("/").pop()?.split("?")[0]}`}
           aria-pressed={form.thumbnail === url} onClick={() => change("thumbnail", url)}><Image src={url} width={132} height={88} unoptimized alt="" /></button>)}</div>
         <div><button type="button" onClick={() => void loadImages(false)}>ガチャと同じレギュラー画像を読み込む</button>
           <button type="button" onClick={() => void loadImages(true)}>イベント画像を読み込む</button></div>
         <label>画像URL（選択画像から変更する場合）<input value={form.thumbnail} required onChange={event => change("thumbnail", event.target.value)} /></label>
-        <h3>公開条件・参加対象</h3>
+        </details>
+        <details className={styles.settingsGroup} open><summary>公開条件・参加対象</summary>
         {Object.entries(questFlags).map(([value, label]) => <label key={value} className={styles.check}><input type="checkbox" checked={form.flags.includes(value as QuestFlag)}
           onChange={event => change("flags", event.target.checked ? [...form.flags, value as QuestFlag] : form.flags.filter(flag => flag !== value))} />{label}</label>)}
         <p className={styles.small}>全体公開は一覧表示。その他の参加条件は、選択したものをすべて適用します。</p>
@@ -310,8 +334,8 @@ export default function QuestAdminPage() {
           value={form.accessCode} onChange={event => change("accessCode", event.target.value)} /></label>}
         {form.flags.includes("x_account_match") && <label>対象Xアカウント一覧（１行１アカウント、@を含む）<textarea required value={form.xText} onChange={event => change("xText", event.target.value)} /></label>}
         {form.flags.includes("x_account_match") && <p className={styles.small}>一致する行数がプレイ権です。1行＝1枠、2行＝2枠、3行以上＝3枠。同じ行の複数ハンドルは1枠分。重複する行を削除しないでください。</p>}
-        <h3>通常サイコロの配布（救済とは別）</h3>
-        <h3>プレゼントのかけらの追加報酬</h3>
+        </details>
+        <details className={styles.settingsGroup}><summary>プレゼントのかけらの追加報酬（任意）</summary>
         <label>プレゼントの当選人数（０で無効）
           <input type="number" min={0} max={100000} required value={form.psaLimit}
             onChange={event => change("psaLimit", event.target.value)} />
@@ -329,18 +353,13 @@ export default function QuestAdminPage() {
           <label>プレゼント名<input required maxLength={200} value={form.rewardName} onChange={event => change("rewardName", event.target.value)} /></label>
           <label>プレゼント画像URL（任意）<input maxLength={2000} value={form.rewardImage} onChange={event => change("rewardImage", event.target.value)} /></label>
         </>}
-        {Number(form.maxTurns) === 14 && <label className={styles.check}>
-          <input type="checkbox" checked={form.workCalendar} onChange={event => change("workCalendar", event.target.checked)} />
-          星務カレンダーを使う（火曜の歩数減・木曜と土曜の星手当）
-        </label>}
-        {Number(form.maxTurns) === 14 && <p className={styles.small}>
-          曜日は実際の日付ではなく使用回数で進みます。第１週火曜だけ出目を半分に切り上げ、両週の木曜は星マス着地時に＋１、土曜は実際に歩いた１歩ごとに星＋１。金曜・日曜は演出のみです。
-        </p>}
         {form.rewardKind === "legacy" ? <>
           <label className={styles.check}><input type="checkbox" checked={form.psaRanking}
             onChange={event => change("psaRanking", event.target.checked)} />プレゼントのかけらの順位で配布</label>
           {!form.psaRanking && <p className={styles.small}>旧開催の先着制を保持します。かけら５個で１人１枠、第４ステージで失効。有効な枠に何かのガチャ（なにか）の当選権利を付与します。</p>}
         </> : <p className={styles.small}>プレゼントのかけら１個以上、第４ステージ未到達の適格者から上位{form.psaLimit || "0"}人。同数は固定順。人数不足時は全適格者に1人1回／1点を付与します。評価の最低人数とは別です。</p>}
+        </details>
+        <details className={styles.settingsGroup}><summary>評価の最低人数（詳細）</summary>
         <div className={styles.fields}>
           <label>アド以上の最低人数<input type="number" min={0} max={100000} required value={form.upperSeats}
             onChange={event => change("upperSeats", event.target.value)} /></label>
@@ -348,8 +367,13 @@ export default function QuestAdminPage() {
             onChange={event => change("lowerSeats", event.target.value)} /></label>
         </div>
         <p className={styles.small}>プレイ枠ごとの点数による評価を基準に、不足分だけ補います。設定人数の単位はプレイ枠数で、アカウント共通のかけら順位とは別です。アド以上には爆アドも含み、設定人数は上限ではありません。保証が不足した場合は低い点数から保証へ変更しますが、爆アドとアド以上の最低人数は守ります。人数不足時はアド以上を優先し、保証の最低人数は小径より優先します。両方０なら従来どおりです。</p>
+        </details>
+        <details className={styles.settingsGroup} open><summary>サイコロの基本回数・追加上限・通常配布</summary>
         <label>サイコロの使用上限<input type="number" min={1} max={99} required value={form.maxTurns}
           onChange={event => change("maxTurns",event.target.value)} /></label>
+        <label>追加サイコロの上限（０で無効）<input type="number" min={0} max={99} required value={form.extraTurns}
+          onChange={event => change("extraTurns", event.target.value)} /></label>
+        <p className={styles.small}>基本回数と追加上限は開催ごとに指定できます。通常配布は基本回数まで。追加分は管理者が全体・個別へ配布した場合だけ利用でき、救済とは別です。表示の分母は基本回数を維持します。</p>
         <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>
           <option value="">選択してください</option><option value="admin">管理者が全体・個別に付与</option><option value="daily">開催日から日次で１個</option><option value="interval">指定した時間ごとに指定個数を追加</option><option value="schedule">回数分の配布日時を指定</option>
         </select></label>
@@ -364,13 +388,20 @@ export default function QuestAdminPage() {
         </>}
         {form.distribution === "schedule" && <div className={styles.fields}>{form.releaseAt.slice(0, Math.min(99, Number(form.maxTurns) || 0)).map((value, index) => <label key={index}>{index + 1}個目の配布日時（日本時間）
           <input type="datetime-local" required value={value} onChange={event => change("releaseAt", form.releaseAt.map((at, i) => i === index ? event.target.value : at))} /></label>)}</div>}
-        <h3>星ポイント・評価境界</h3>
+        {Number(form.maxTurns) === 14 && <label className={styles.check}>
+          <input type="checkbox" checked={form.workCalendar} onChange={event => change("workCalendar", event.target.checked)} />
+          星務カレンダーを使う（火曜の歩数減・木曜と土曜の星手当）
+        </label>}
+        <p className={styles.small}>曜日別の台詞は全開催で表示します。曜日効果は従来どおり、星務カレンダーを有効にした14回開催の基本分だけに適用します。</p>
+        </details>
+        <details className={styles.settingsGroup}><summary>星ポイント・評価境界（詳細）</summary>
         <p className={styles.small}>評価点＝到達点＋レベル加点×（Lv.−１）。最上位には塔の到達点とレベルの両方が必要です。</p>
         <p className={styles.small}>レベル上限はLv.{QUEST_LEVEL_LIMIT}です。旧仕様で到達済みのレベルと公開済みの必要レベルは保持します。</p>
         {!selected && <p className={styles.small}>初期値は変更できます。公開前に開催の設定を確認してください。</p>}
         <div className={styles.fields}>{Object.entries(numericFields).map(([key, label]) => <label key={key}>{label}<input type="number" required min={key === "stepStarPoints" || key === "levelScore" || key === "percentDecimals" ? 0 : 1}
           max={key === "topMinLevel" ? QUEST_LEVEL_LIMIT : undefined} step={1} value={form.numbers[key as Numeric]} onChange={event => change("numbers", { ...form.numbers, [key]: event.target.value })} /></label>)}</div>
-        <h3>イベント勝利・管理者付与による救済</h3>
+        </details>
+        <details className={styles.settingsGroup} open={form.rescue !== "no"}><summary>イベント勝利・管理者付与による救済</summary>
         <label>この開催での救済<select required value={form.rescue} onChange={event => change("rescue", event.target.value as Form["rescue"])}>
           <option value="">明示的に選択してください</option><option value="no">付与による救済を使わない</option><option value="yes">条件を設定して使う</option>
         </select></label>
@@ -393,6 +424,7 @@ export default function QuestAdminPage() {
               value={form.rescueTurn} onChange={event => change("rescueTurn", event.target.value)} /></label>
           </details>
         </>}
+        </details>
         {editable && <button className={styles.primary} disabled={busy}>下書きを保存</button>}
       </fieldset>
     </form>
@@ -437,16 +469,24 @@ export default function QuestAdminPage() {
       <p className={styles.small}>同時開催は１回です。前の開催を終了・集計してから公開してください。</p>
     </section>}
     {selected && (selected.state === "published" || currentBulk) && <section className={`${styles.panel} ${styles.form}`}>
-      <h2>通常サイコロの全体配布</h2>
-      {selected.rules.distribution.mode === "admin" ? <>
-        <p>全体への配布済み累計：{selected.adminReleased ?? 0}／{selected.rules.maxTurns}個</p>
-        <p className={styles.small}>全アカウントの各許可枠へ同じ配布済み分を独立して渡します。途中参加・追加枠も受け取れます。個別分との合計は1枠につき開催の上限までです。</p>
+      <h2>サイコロの全体配布</h2>
+      {(selected.rules.distribution.mode === "admin" || (selected.rules.extraTurns ?? 0) > 0 || currentBulk) ? <>
+        <p>基本{selected.rules.maxTurns}回・追加上限{selected.rules.extraTurns ?? 0}回</p>
+        <p>全体への配布済み累計：{bulkReleased}／{bulkLimit}個（{bulkKind === "extra" ? "追加" : "通常"}）</p>
+        <p className={styles.small}>全アカウントの各許可枠へ独立して配布します。追加分は通常配布の方式に関係なく利用でき、個別分との合計は各枠の追加上限までです。</p>
         <form className={styles.form} onSubmit={event => { event.preventDefault(); void releaseBulkDice(); }}>
-          <label>今回全体へ配る個数<input type="number" required min={1} max={currentBulk ? selected.rules.maxTurns : Math.max(1, selected.rules.maxTurns - (selected.adminReleased ?? 0))}
+          <label>全体配布の種別<select aria-label="全体配布の種別" value={bulkKind} disabled={!!currentBulk}
+            onChange={event => { const kind = event.target.value as "normal" | "extra"; setBulk({ ...bulk, kind,
+              reason: ["通常サイコロの全体配布", "追加サイコロの全体配布"].includes(bulk.reason) ?
+                `${kind === "extra" ? "追加" : "通常"}サイコロの全体配布` : bulk.reason }); }}>
+            <option value="normal" disabled={selected.rules.distribution.mode !== "admin"}>通常サイコロ</option>
+            <option value="extra" disabled={!(selected.rules.extraTurns ?? 0)}>追加サイコロ</option>
+          </select></label>
+          <label>今回全体へ配る個数<input type="number" required min={1} max={currentBulk ? bulkLimit : Math.max(1, bulkLimit - bulkReleased)}
             readOnly={!!currentBulk} value={bulk.count} onChange={event => setBulk({ ...bulk, count: event.target.value })} /></label>
           <label>全体配布の理由<input required maxLength={500} readOnly={!!currentBulk} value={bulk.reason} onChange={event => setBulk({ ...bulk, reason: event.target.value })} /></label>
           {currentBulk && <p className={styles.notice}>配布ID：{currentBulk.grantId}。応答が不明な場合は同じIDで再送してください。新しく配り直す操作ではありません。</p>}
-          <button className={styles.primary} disabled={busy || (!currentBulk && (selected.state !== "published" || (selected.adminReleased ?? 0) >= selected.rules.maxTurns))}>
+          <button className={styles.primary} disabled={busy || (!currentBulk && (selected.state !== "published" || bulkReleased >= bulkLimit))}>
             {currentBulk ? "同じ配布IDで再送して確認" : "全体へサイコロを配布する"}
           </button>
           <button type="button" disabled={busy} onClick={() => void work(async () => { await refreshSelected(selected.id); })}>全体の配布数を再取得</button>
@@ -454,7 +494,7 @@ export default function QuestAdminPage() {
       </> : <p>日次・時間間隔・日時指定の開催は、設定された日時の配布分を利用者が受け取る方式です。全体への手動配布は管理者配布方式で利用できます。</p>}
       {selected.state === "published" && <details>
       <summary>個別付与</summary>
-      <h2>通常サイコロ・救済の個別付与</h2>
+      <h2>通常・追加サイコロ・救済の個別付与</h2>
       <p className={styles.small}>参加済みの利用者の指定枠だけが対象です。未指定の旧操作は1枠目。再送時は同じ対象枠・付与IDを使ってください。</p>
       <form className={styles.form} onSubmit={event => { event.preventDefault(); void work(async () => {
         const result = await questCall<{ granted: boolean }>("grantQuest", { runId: selected.id, ...grant,
@@ -465,8 +505,9 @@ export default function QuestAdminPage() {
         <label>付与先の枠<select aria-label="付与先の枠" value={grant.slotId} onChange={event => setGrant({ ...grant, slotId: event.target.value })}>
           <option value="1">1枠目（青）</option><option value="2">2枠目（緑）</option><option value="3">3枠目（赤）</option>
         </select></label>
-        <label>種別<select value={grant.kind} onChange={event => setGrant({ ...grant, kind: event.target.value })}><option value="normal">通常サイコロ</option><option value="rescue">救済権利</option></select></label>
-        <label>付与数<input type="number" required min={1} max={grant.kind === "rescue" ? selected.rules.rescue.maxGrants : selected.rules.maxTurns} value={grant.count} onChange={event => setGrant({ ...grant, count: event.target.value })} /></label>
+        <label>種別<select value={grant.kind} onChange={event => setGrant({ ...grant, kind: event.target.value })}><option value="normal">通常サイコロ</option>
+          <option value="extra" disabled={!(selected.rules.extraTurns ?? 0)}>追加サイコロ</option><option value="rescue">救済権利</option></select></label>
+        <label>付与数<input type="number" required min={1} max={grant.kind === "rescue" ? selected.rules.rescue.maxGrants : grant.kind === "extra" ? selected.rules.extraTurns ?? 0 : selected.rules.maxTurns} value={grant.count} onChange={event => setGrant({ ...grant, count: event.target.value })} /></label>
         <label>付与理由<input required maxLength={500} value={grant.reason} onChange={event => setGrant({ ...grant, reason: event.target.value })} /></label>
         <label>付与ID<input required pattern="[a-zA-Z0-9_-]{1,128}" value={grant.grantId} onChange={event => setGrant({ ...grant, grantId: event.target.value })} /></label>
         <button type="button" disabled={busy} onClick={() => setGrant({ ...grant, grantId: crypto.randomUUID() })}>新しい付与IDを発行</button>
@@ -484,7 +525,7 @@ export default function QuestAdminPage() {
           await refreshSelected(selected.id); setStatus(result.complete ? "全員の結果を確定し、アーカイブへ移しました。" : "100人分を確定しました。もう一度押すと次のページから再開します。");
         });
       }}>{selected.state === "settling" ? "集計を続きから再開" : "進行を停止して結果を集計"}</button></>}
-      {selected.summary && <p>参加アカウント {selected.summary.accounts ?? selected.summary.total}人 ／ 全プレイ {selected.summary.plays ?? selected.summary.total}枠 ／ {selected.rules.maxTurns}回使用 {selected.summary.completed}枠。結果は枠ごとに利用者アーカイブで確認できます。</p>}
+      {selected.summary && <p>参加アカウント {selected.summary.accounts ?? selected.summary.total}人 ／ 全プレイ {selected.summary.plays ?? selected.summary.total}枠 ／ {selected.rules.maxTurns}回{(selected.rules.extraTurns ?? 0) > 0 ? "以上" : ""}使用 {selected.summary.completed}枠。結果は枠ごとに利用者アーカイブで確認できます。</p>}
       {selected.summary?.presentRewards && <p>プレゼント：選抜 {selected.summary.presentRewards.selected}人 ／ 発行済み {selected.summary.presentRewards.issued}人 ／ 対応待ち {selected.summary.presentRewards.pending}人 ／ 適格者不足 {selected.summary.presentRewards.shortage}人。対応待ちの当選者を別順位へ差し替えません。</p>}
     </section>}
     <details id="quest-menu" className={styles.panel}>

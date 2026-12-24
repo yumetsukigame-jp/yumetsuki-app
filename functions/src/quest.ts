@@ -8,6 +8,7 @@ import { advanceQuest, initialQuestState, questReleaseKeys, questResult, release
 import { grantNanikaRightPlan } from "./nanikaGachaRights";
 import { applyQuestPsa } from "./quest/psa";
 import { forecastQuest, simulateQuest } from "./quest/simulation";
+import { questTurnLimit } from "./quest/dice";
 import { questInteger, questObject, questText, validateQuestDraft, QuestInputError } from "./quest/config";
 import { questPresentReward, questRewardRanked } from "./quest/rewards";
 import { QUEST_MENU_MODES, questMenuMode } from "./quest/menu";
@@ -26,6 +27,7 @@ type Run = Omit<QuestDraft, "accessCode"> & {
   version: number; state: QuestPublicRun["state"]; codeHash: string;
   simulation?: unknown; simulatedVersion?: number; confirmations?: string;
   adminReleased?: number;
+  extraReleased?: number;
   psaReservedCount?: number;
   selection?: { phase: SettlementPhase; count: number; totals?: { upper: number; lower: number }; cursor?: { value: number; id: string } };
   closedAt?: number; cursor?: string; summary?: QuestSummary;
@@ -70,6 +72,7 @@ function publicRun(snapshot: Snap): QuestPublicRun {
   return { id: snapshot.id, title: run.title, description: run.description, thumbnail: run.thumbnail,
     startsAt: run.startsAt, endsAt: run.endsAt, publicFlags: run.publicFlags, rules: run.rules,
     version: run.version, state: run.state, adminReleased: run.adminReleased ?? 0,
+    extraReleased: run.extraReleased ?? 0,
     psaRemaining: Math.max(0, (run.rules.psaLimit ?? 0) - (run.psaReservedCount ?? 0)),
     ...(run.rewardSnapshot ? { rewardSnapshot: run.rewardSnapshot } : {}),
     ...(run.state === "archived" && run.summary ? { summary: run.summary } : {}) };
@@ -80,6 +83,12 @@ function normalReleases(run: Run, player: QuestPlayer, now: number) {
     ? Array.from({ length: run.adminReleased ?? 0 }, (_, index) => `bulk-${index + 1}`).slice(player.bulkGranted ?? 0)
     : questReleaseKeys(run.rules, run.startsAt, run.endsAt, now).slice(player.normalGranted);
   return keys.slice(0, Math.max(0, run.rules.maxTurns - player.normalGranted));
+}
+function extraReleases(run: Run, player: QuestPlayer, now: number) {
+  if (now < run.startsAt) return [];
+  const keys = Array.from({ length: run.extraReleased ?? 0 }, (_, index) => `extra-bulk-${index + 1}`)
+    .slice(player.extraBulkGranted ?? 0);
+  return keys.slice(0, Math.max(0, (run.rules.extraTurns ?? 0) - (player.extraGranted ?? 0)));
 }
 function assertOpen(run: Run, pointer: Snap, runId: string, now: number) {
   if (run.state !== "published" || pointer.get("runId") !== runId || now < run.startsAt ||
@@ -155,7 +164,7 @@ export const getQuest = callable(async (raw, context) => {
   const pointer = await current.get();
   const runId = d.archive === true ? id(d.runId) : pointer.get("runId") as string | undefined;
   const empty = { run: null, player: null, allowedSlots: 0, slotId, sharedFragments: 0, fragmentVersion: 0, slots: [],
-    reason: null, forecast: null, dueDice: 0, serverNow: Date.now() };
+    reason: null, forecast: null, dueDice: 0, dueExtraDice: 0, serverNow: Date.now() };
   if (!runId) return empty;
   if (d.archive !== true && d.runId !== undefined && d.runId !== runId) fail("現在の開催回が変更されました", "aborted");
   const ref = runs.doc(runId), snapshot = await ref.get(), run = getRun(snapshot);
@@ -187,15 +196,19 @@ export const getQuest = callable(async (raw, context) => {
   }
   const p = view.player;
   const due = p ? normalReleases(run, p, Date.now()).length : 0;
+  const dueExtra = p ? extraReleases(run, p, Date.now()).length : 0;
   const scheduledTotal = run.rules.distribution.mode === "admin"
     ? (p?.normalGranted ?? 0) + due
     : releasedQuestDice(run.rules, run.startsAt, run.endsAt, run.endsAt - 1);
   const forecast = p && !p.result && run.state === "published" && Date.now() < run.endsAt
-    ? forecastQuest(p, run.rules, Math.min(run.rules.maxTurns, Math.max(p.normalGranted, scheduledTotal)))
+    ? forecastQuest(p, run.rules, Math.min(run.rules.maxTurns, Math.max(p.normalGranted, scheduledTotal)) +
+      (p.extraGranted ?? 0) + dueExtra)
     : null;
   return { run: publicRun(snapshot), ...view, reason, forecast,
     dueDice: p && run.state === "published" && Date.now() < run.endsAt && d.archive !== true
-      ? due : 0,
+      ? due + dueExtra : 0,
+    dueExtraDice: p && run.state === "published" && Date.now() < run.endsAt && d.archive !== true
+      ? dueExtra : 0,
     serverNow: Date.now() };
 });
 
@@ -271,15 +284,20 @@ export const actQuest = callable(async (raw, context) => {
     if (d.version !== p.version) fail("別の操作が反映されています。再読み込みしてください", "aborted");
     if (p.result) fail("結果は確定済みです");
     const releases = normalReleases(run, p, now);
-    const due = releases.length;
-    p.normalGranted += due;
-    if (run.rules.distribution.mode === "admin") p.bulkGranted = (p.bulkGranted ?? 0) + due;
+    const bonusReleases = extraReleases(run, p, now);
+    const due = releases.length + bonusReleases.length;
+    p.normalGranted += releases.length;
+    if (run.rules.distribution.mode === "admin") p.bulkGranted = (p.bulkGranted ?? 0) + releases.length;
+    if (bonusReleases.length) {
+      p.extraGranted = (p.extraGranted ?? 0) + bonusReleases.length;
+      p.extraBulkGranted = (p.extraBulkGranted ?? 0) + bonusReleases.length;
+    }
     let next: QuestPlayer;
     if (d.action === "sync") {
       if (!due) fail("現在受け取れる配布分はありません");
       next = { ...p, version: p.version + 1, lastTrace: { steps: [], rewards: [] } };
     } else {
-      if (d.action === "roll" && p.used >= p.normalGranted) fail("配布済みのサイコロがありません");
+      if (d.action === "roll" && p.used >= p.normalGranted + (p.extraGranted ?? 0)) fail("配布済みのサイコロがありません");
       next = { ...p, ...advanceQuest(p, d.action as QuestAction, run.rules, die, flowerDraw) };
       if (run.rules.psaLimit) {
         const taken = run.psaReservedCount ?? 0;
@@ -298,6 +316,8 @@ export const actQuest = callable(async (raw, context) => {
     }
     for (const release of releases) tx.set(ref.collection("grants").doc(`${release}_${hash(actor)}_${slotId}`),
       { uid: actor, slotId, kind: "normal", count: 1, source: release, at: now });
+    for (const release of bonusReleases) tx.set(ref.collection("grants").doc(`${release}_${hash(actor)}_${slotId}`),
+      { uid: actor, slotId, kind: "extra", count: 1, source: release, at: now });
     next.psaFragments = validFragments(next);
     const delta = next.psaFragments - beforeFragments;
     prepared.account.sharedFragments = prepared.account.psaFragments = prepared.account.sharedFragments! + delta;
@@ -311,27 +331,30 @@ export const actQuest = callable(async (raw, context) => {
 
 export const adminReleaseQuestDice = callable(async (raw, context) => {
   const administratorUid = await administrator(context);
-  const d = questObject(raw, ["runId", "grantId", "count", "reason", "expectedTotal"]);
+  const d = questObject(raw, ["runId", "grantId", "count", "reason", "expectedTotal", "kind"]);
+  const kind = d.kind === undefined ? "normal" : d.kind;
+  if (kind !== "normal" && kind !== "extra") fail("付与種別が不正です", "invalid-argument");
   const ref = runs.doc(id(d.runId)), grantRef = ref.collection("grants").doc(`bulk_${id(d.grantId)}`);
   const count = questInteger(d.count, "全体への配布数", 1, 99), reason = questText(d.reason, "配布理由", 500);
   const expectedTotal = questInteger(d.expectedTotal, "配布済み累計", 0, 99);
-  const fingerprint = hash(JSON.stringify([count, reason, expectedTotal]));
+  const fingerprint = hash(JSON.stringify(kind === "normal" ? [count, reason, expectedTotal] : [kind, count, reason, expectedTotal]));
   return db.runTransaction(async tx => {
     const [snapshot, pointer, grant] = await Promise.all([tx.get(ref), tx.get(current), tx.get(grantRef)]);
     if (grant.exists) {
       if (grant.get("fingerprint") !== fingerprint) fail("配布IDが使用済みです", "already-exists");
-      return { granted: false, releasedTotal: grant.get("releasedTotal"), count: grant.get("count") };
+      return { granted: false, releasedTotal: grant.get("releasedTotal"), count: grant.get("count"), kind };
     }
     const run = getRun(snapshot); assertOpen(run, pointer, ref.id, Date.now());
-    if (run.rules.distribution.mode !== "admin") fail("全体への手動配布は管理者配布方式の開催で行ってください");
-    const previous = run.adminReleased ?? 0;
+    if (kind === "normal" && run.rules.distribution.mode !== "admin") fail("全体への手動配布は管理者配布方式の開催で行ってください");
+    const previous = kind === "normal" ? run.adminReleased ?? 0 : run.extraReleased ?? 0;
     if (previous !== expectedTotal) fail("全体の配布数が更新されています。開催を選択し直してください", "aborted");
     const releasedTotal = previous + count;
-    if (releasedTotal > run.rules.maxTurns) fail(`全体への配布は累計${run.rules.maxTurns}個までです`);
-    tx.update(ref, { adminReleased: releasedTotal });
-    tx.create(grantRef, { kind: "normal", source: "admin-bulk", count, reason, expectedTotal, releasedTotal,
+    const limit = kind === "normal" ? run.rules.maxTurns : run.rules.extraTurns ?? 0;
+    if (releasedTotal > limit) fail(`全体への配布は累計${limit}個までです`);
+    tx.update(ref, kind === "normal" ? { adminReleased: releasedTotal } : { extraReleased: releasedTotal });
+    tx.create(grantRef, { kind, source: "admin-bulk", count, reason, expectedTotal, releasedTotal,
       administratorUid, fingerprint, at: Date.now() });
-    return { granted: true, releasedTotal, count };
+    return { granted: true, releasedTotal, count, kind };
   });
 });
 
@@ -340,7 +363,7 @@ export const grantQuest = callable(async (raw, context) => {
   const d = questObject(raw, ["runId", "uid", "grantId", "kind", "count", "reason", "slotId"]), slotId = questSlotId(d.slotId);
   const ref = runs.doc(id(d.runId)), actor = id(d.uid), grantRef = ref.collection("grants").doc(`admin_${id(d.grantId)}`);
   const count = questInteger(d.count, "付与数", 1, 99), reason = questText(d.reason, "付与理由", 500);
-  if (d.kind !== "normal" && d.kind !== "rescue") fail("付与種別が不正です", "invalid-argument");
+  if (d.kind !== "normal" && d.kind !== "extra" && d.kind !== "rescue") fail("付与種別が不正です", "invalid-argument");
   const fingerprint = hash(JSON.stringify([actor, d.kind, count, reason, slotId]));
   return db.runTransaction(async tx => {
     const playerRef = ref.collection("players").doc(actor);
@@ -350,7 +373,7 @@ export const grantQuest = callable(async (raw, context) => {
     const eligibility = await slotEligibility(tx, run, actor, unlock, previous.exists);
     if (slotId > eligibility.allowedSlots) fail(eligibility.reason ?? "この枠の参加資格がありません", "permission-denied");
     if (grant.exists) {
-      if (grant.get("fingerprint") !== fingerprint && !(slotId === 1 &&
+      if (grant.get("fingerprint") !== fingerprint && !(d.kind !== "extra" && slotId === 1 &&
         grant.get("fingerprint") === hash(JSON.stringify([actor, d.kind, count, reason])))) fail("付与IDが使用済みです", "already-exists");
       return { granted: false };
     }
@@ -362,6 +385,10 @@ export const grantQuest = callable(async (raw, context) => {
       if (run.rules.distribution.mode !== "admin" ||
           player.normalGranted + normalReleases(run, player, Date.now()).length + count > run.rules.maxTurns) fail("通常分の付与方式・上限を確認してください");
       player.normalGranted += count;
+    } else if (d.kind === "extra") {
+      if ((player.extraGranted ?? 0) + extraReleases(run, player, Date.now()).length + count >
+          (run.rules.extraTurns ?? 0)) fail("追加分の付与上限を確認してください");
+      player.extraGranted = (player.extraGranted ?? 0) + count;
     } else {
       if (!run.rules.rescue.enabled || !run.rules.rescue.adminEnabled ||
           player.rescueGranted + count > run.rules.rescue.maxGrants) fail("救済付与の設定・上限を確認してください");
@@ -435,7 +462,7 @@ export const listQuestProgress = callable(async (raw, context) => {
   if (d.archive === true ? run.state !== "archived" : pointer.get("runId") !== ref.id) fail("開催回を選び直してください");
   const collection = d.kind === "fragments" ? ref.collection("players")
     : d.turn === undefined ? ref.collection("progress")
-    : ref.collection("turns").doc(String(questInteger(d.turn, "使用回数", 1, run.rules.maxTurns))).collection("players");
+    : ref.collection("turns").doc(String(questInteger(d.turn, "使用回数", 1, questTurnLimit(run.rules)))).collection("players");
   const field = d.kind === "fragments" ? "psaFragments" : "score";
   let query = collection.orderBy(field, "desc").orderBy(FieldPath.documentId()).limit(25);
   if (d.cursor !== undefined) {
@@ -715,7 +742,7 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
         }
         if (player.slotId === 1) result = playResult;
         summary.total++; summary.plays = (summary.plays ?? 0) + 1; summary.groups[playResult.group]++;
-        if (player.used === run.rules.maxTurns) { summary.completed++; summary.completedGroups[playResult.group]++; }
+        if (player.used >= run.rules.maxTurns) { summary.completed++; summary.completedGroups[playResult.group]++; }
         for (const stage of player.reachedStages) summary.stages[String(stage)]++;
         tx.update(playDoc.ref, { result: playResult });
         tx.update(ref.collection("settlementPlays").doc(player.publicPlayId!), { result: playResult });

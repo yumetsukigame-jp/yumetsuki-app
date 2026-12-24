@@ -58,11 +58,15 @@ async function main() {
       let runDeleted = false;
       let questReloadDelay = 0;
       let dueDice = 0;
+      let expectedBaseTurns = 14, expectedExtraTurns = 0;
       let nextDie = 6, psaReservedCount = 0;
       let rankingOwnAbsent = false;
       let menuAccess = { mode: "admin", version: 0, allowed: true }, menuFails = false;
       const pendingDice = () => !player ? 0 : run.rules.distribution.mode === "admin" ? dueDice
         : Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, Date.now()) - player.normalGranted);
+      const pendingExtraDice = () => !player ? 0 : Math.max(0, Math.min(
+        (run.extraReleased ?? 0) - (player.extraBulkGranted ?? 0),
+        (run.rules.extraTurns ?? 0) - (player.extraGranted ?? 0)));
       function ranking(input) {
         const row = { id: player.publicId, displayName: player.displayName, tileId: player.tileId, score: player.score, used: player.used, level: player.level, rank: 1 };
         return { items: input.cursor ? [row, { ...row, id: "page-two", displayName: "続きの補佐役" }]
@@ -104,7 +108,9 @@ async function main() {
           await new Promise(resolve => setTimeout(resolve, questReloadDelay));
           const available = pendingDice();
           result = { run: input.archive ? archive : runDeleted ? null : { ...run, psaRemaining: Math.max(0, (run.rules.psaLimit ?? 0) - psaReservedCount) }, player: runDeleted && !input.archive ? null : player, reason: null,
-            dueDice: available, serverNow: Date.now(), forecast: player ? forecastQuest(player, run.rules, Math.min(run.rules.maxTurns, player.normalGranted + available)) : null };
+            dueDice: available + pendingExtraDice(), dueExtraDice: pendingExtraDice(), serverNow: Date.now(),
+            forecast: player ? forecastQuest(player, run.rules, Math.min(run.rules.maxTurns + (run.rules.extraTurns ?? 0),
+              player.normalGranted + (player.extraGranted ?? 0) + available + pendingExtraDice())) : null };
         }
         else if (action === "joinQuest") {
           assert.equal(input.runId, run.id);
@@ -135,6 +141,9 @@ async function main() {
           else {
             assert.equal(input.version, player.version);
             player.normalGranted += pendingDice(); dueDice = 0;
+            const extra = pendingExtraDice();
+            player.extraGranted = (player.extraGranted ?? 0) + extra;
+            player.extraBulkGranted = (player.extraBulkGranted ?? 0) + extra;
             const previous = player;
             player = input.action === "sync" ? { ...player, version: player.version + 1, trace: undefined }
               : { ...player, ...advanceQuest(player, input.action, run.rules, input.action === "roll" ? nextDie : undefined, 7) };
@@ -175,7 +184,8 @@ async function main() {
           }
         }
         else if (action === "adminSaveQuest") {
-          assert.equal(input.draft.rules.maxTurns, 14);
+          assert.equal(input.draft.rules.maxTurns, expectedBaseTurns);
+          assert.equal(input.draft.rules.extraTurns, expectedExtraTurns);
           assert.equal(input.draft.rules.boardVersion, adminRuns.find(run => run.id === input.runId)?.rules.boardVersion ?? "quest-board-v3");
           assert.equal(input.draft.rules.middleMin, 52);
           assert.equal(input.draft.rules.psaLimit, 2);
@@ -204,9 +214,10 @@ async function main() {
             assert.deepEqual(input, bulkSaves.get(input.grantId).request);
             result = { ...bulkSaves.get(input.grantId).result, granted: false };
           } else {
-            assert.equal(input.expectedTotal, adminRuns[0].adminReleased ?? 0);
-            adminRuns[0].adminReleased = (adminRuns[0].adminReleased ?? 0) + input.count;
-            result = { granted: true, releasedTotal: adminRuns[0].adminReleased, count: input.count };
+            const field = input.kind === "extra" ? "extraReleased" : "adminReleased";
+            assert.equal(input.expectedTotal, adminRuns[0][field] ?? 0);
+            adminRuns[0][field] = (adminRuns[0][field] ?? 0) + input.count;
+            result = { granted: true, releasedTotal: adminRuns[0][field], count: input.count };
             bulkSaves.set(input.grantId, { request: input, result });
           }
           await new Promise(resolve => setTimeout(resolve, 150));
@@ -608,6 +619,7 @@ async function main() {
           await roll.click();
           const cutIn = page.locator('[data-overlay="dice"][data-cutin="true"]');
           await cutIn.getByText(title, { exact: true }).waitFor();
+          await cutIn.getByText(["今週の星務を始めます。", "まだ火曜ですか。足取りが重いですね。", "折り返しです。星でも拾って帰りましょう。"][used], { exact: true }).waitFor();
           await cutIn.locator("img").evaluate(element => element.decode());
           assert.ok(decodeURIComponent(await cutIn.locator("img").getAttribute("src")).includes(image));
           const box = await cutIn.boundingBox();
@@ -769,6 +781,36 @@ async function main() {
       assert.equal(await roll.count(), 0);
       assert.equal(await allFaces.count(), 0);
       assert.doesNotMatch(await page.locator("body").innerText(), /次のサイコロは|ゴールまで最短あと/);
+      for (const baseTurns of [8, 14]) {
+        run.extraReleased = 0;
+        await showState({ used: baseTurns, normalGranted: baseTurns, tileId: "s1-01" },
+          { maxTurns: baseTurns, extraTurns: 2, workCalendar: false, psaLimit: 0 });
+        await page.getByText(new RegExp(`${baseTurns}回の基本分を完了`)).waitFor();
+        assert.equal(await roll.count(), 0);
+        run.extraReleased = 2;
+        await page.reload();
+        await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor();
+        nextDie = 1;
+        for (const extraTurn of [1, 2]) {
+          await roll.click();
+          await page.locator('[data-overlay="dice"][data-cutin="true"]').getByText(`追加${extraTurn}回目・残業星務`, { exact: true }).waitFor();
+          await waitForPlayback();
+          await page.locator('[class*="operationCounts"]').getByText(`${baseTurns + extraTurn}／${baseTurns}回`, { exact: true }).waitFor();
+        }
+        assert.equal(player.normalGranted, baseTurns);
+        assert.equal(player.extraGranted, 2);
+        assert.equal(player.used, baseTurns + 2);
+        assert.equal(player.starPoints, 2);
+        assert.equal(await roll.count(), 0);
+        await page.getByRole("link", { name: "ランキングを見る", exact: true }).click();
+        await Promise.all([
+          page.waitForResponse(response => response.url().endsWith("/listQuestProgress") &&
+            response.request().postDataJSON().data.turn === baseTurns + 2),
+          page.getByLabel("比べる時点").selectOption(String(baseTurns + 2)),
+        ]);
+        assert.ok(calls.some(call => call.action === "listQuestProgress" && call.input.turn === baseTurns + 2));
+      }
+      run.extraReleased = 0;
       await showState({ used: 3, normalGranted: 3, tileId: "s3-05", pending: { kind: "branch", steps: 0 }, lastDie: 2 }, { maxTurns: 3 });
       await page.getByRole("heading", { name: "進む道を選ぶ", exact: true }).waitFor();
       assert.equal(await page.getByText(/3回の旅を完了/).count(), 0);
@@ -866,8 +908,18 @@ async function main() {
       assert.deepEqual(questShippingClaims[0], questShippingClaims[1]);
       assert.equal(await shippingButton.count(), 0);
       await page.getByRole("link", { name: "受取画面へ", exact: true }).waitFor();
+      adminRuns.push({ ...archive, xAccountList: [] });
       await page.goto(`${base}/admin/quest`);
       await page.getByRole("heading", { name: "新規開催の設定" }).waitFor();
+      const past = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: /^過去の開催（1件）$/ }) });
+      assert.equal(await past.evaluate(element => element.open), false);
+      assert.equal(await past.getByText(/過去の星務 ／/).isVisible(), false);
+      await past.locator("summary").click();
+      await past.getByRole("button", { name: "この開催を選択", exact: true }).click();
+      await page.getByRole("button", { name: "新しい開催を作る", exact: true }).click();
+      const settingsDetails = page.locator("#quest-settings details");
+      assert.equal(await settingsDetails.filter({ has: page.locator("summary").filter({ hasText: /^星ポイント・評価境界（詳細）$/ }) }).evaluate(element => element.open), false);
+      await settingsDetails.evaluateAll(details => details.forEach(detail => { detail.open = true; }));
       const rewardKind = page.getByLabel("プレゼントの報酬方式");
       assert.equal(await rewardKind.inputValue(), "");
       assert.equal(await page.getByLabel("アド以上の最低人数", { exact: true }).inputValue(), "0");
@@ -909,8 +961,8 @@ async function main() {
       await page.getByLabel(/プレゼントの当選人数/).fill("2");
       await rewardKind.selectOption("nanika_right");
       await page.getByLabel("対象ガチャ").selectOption("universe");
-      await page.getByLabel("開始日時（日本時間）").fill("2026-11-23T12:00");
-      await page.getByLabel("終了日時（日本時間）").fill("2026-12-10T12:00");
+      await page.getByLabel("開始日時（日本時間）").fill(new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16));
+      await page.getByLabel("終了日時（日本時間）").fill(new Date(Date.now() + 33 * 3600000).toISOString().slice(0, 16));
       await page.getByLabel("配布方式").selectOption("admin");
       await page.getByLabel("上位の下限評価点", { exact: true }).fill("64");
       await page.getByLabel("１レベル上がる星ポイント", { exact: true }).fill("15");
@@ -920,6 +972,14 @@ async function main() {
       await page.getByLabel("対象評価点の上限（この値未満、中間下限以下）", { exact: true }).fill("52");
       await page.getByLabel("１人の救済付与上限（開催の使用上限まで）", { exact: true }).fill("1");
       assert.equal(await page.getByLabel("試算時の救済保有率（０〜100%）", { exact: true }).getAttribute("required"), null);
+      const extraLimit = page.getByLabel("追加サイコロの上限（０で無効）", { exact: true });
+      await extraLimit.fill("-1");
+      const diceSettings = extraLimit.locator("xpath=ancestor::details[1]");
+      await diceSettings.evaluate(details => { details.open = false; });
+      await page.getByRole("button", { name: "下書きを保存", exact: true }).click();
+      assert.equal(await diceSettings.evaluate(details => details.open), true, "Invalid folded settings must open before native focus");
+      assert.equal(calls.filter(call => call.action === "adminSaveQuest").length, 0);
+      await extraLimit.fill("0");
       await page.getByRole("button", { name: "下書きを保存", exact: true }).click();
       assert.equal(adminRuns[0].rules.workCalendar, true);
       assert.equal(adminRuns[0].rules.rescue.simulationRate, 0);
@@ -949,7 +1009,7 @@ async function main() {
       assert.equal(calls.filter(call => call.action === "adminSimulateQuest").length, 0);
       assert.equal(await page.getByText("公開ボタンが無効になっている理由", { exact: true }).count(), 0);
       await publish.click();
-      await page.getByRole("heading", { name: "通常サイコロの全体配布" }).waitFor();
+      await page.getByRole("heading", { name: "サイコロの全体配布" }).waitFor();
       let acceptDialog = true;
       page.on("dialog", dialog => acceptDialog ? dialog.accept() : dialog.dismiss());
       await page.getByLabel("今回全体へ配る個数", { exact: true }).fill("2");
@@ -967,7 +1027,7 @@ async function main() {
       assert.equal(bulkRequests.length, 2);
       assert.deepEqual(bulkRequests[0], bulkRequests[1]);
       assert.equal(bulkSaves.size, 1);
-      await page.getByText("全体への配布済み累計：2／14個", { exact: true }).waitFor();
+      await page.getByText("全体への配布済み累計：2／14個（通常）", { exact: true }).waitFor();
       await page.locator("summary").filter({ hasText: /^個別付与$/ }).click();
       await page.getByLabel("利用者UID", { exact: true }).fill(uid);
       await page.getByLabel("付与数", { exact: true }).fill("1");
@@ -1047,6 +1107,7 @@ async function main() {
       ]);
       await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
       assert.equal(adminRuns[0].rules.distribution.mode, "admin");
+      await settingsDetails.evaluateAll(details => details.forEach(detail => { detail.open = true; }));
       const psaRankToggle = page.getByLabel("プレゼントのかけらの順位で配布", { exact: true });
       await psaRankToggle.check();
       await page.getByLabel("アド以上の最低人数", { exact: true }).fill("3");
@@ -1064,6 +1125,48 @@ async function main() {
       assert.equal(await psaRankToggle.isChecked(), true);
       assert.equal(await page.getByLabel("アド以上の最低人数", { exact: true }).inputValue(), "3");
       assert.equal(await page.getByLabel("保証以下の最低人数", { exact: true }).inputValue(), "4");
+      expectedBaseTurns = 18; expectedExtraTurns = 7;
+      await page.getByLabel("サイコロの使用上限", { exact: true }).fill("18");
+      await page.getByLabel("追加サイコロの上限（０で無効）", { exact: true }).fill("7");
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith("/adminSaveQuest")),
+        page.getByRole("button", { name: "下書きを保存", exact: true }).click(),
+      ]);
+      await page.getByRole("status").filter({ hasText: "下書きを保存しました。" }).waitFor();
+      assert.equal(adminRuns[0].rules.maxTurns, 18);
+      assert.equal(adminRuns[0].rules.extraTurns, 7);
+      assert.equal(adminRuns[0].rules.workCalendar, false);
+      adminRuns[0].state = "published";
+      adminRuns[0].rules.distribution.mode = "daily";
+      await page.getByRole("button", { name: "一覧を更新", exact: true }).click();
+      await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
+      await page.getByLabel("全体配布の種別").selectOption("extra");
+      await page.getByLabel("今回全体へ配る個数", { exact: true }).fill("4");
+      dropBulkResponse = true;
+      await page.getByRole("button", { name: "全体へサイコロを配布する", exact: true }).click();
+      await page.getByRole("alert").filter({ hasText: "全体配布の応答を受け取れませんでした" }).waitFor();
+      const extraRequest = bulkRequests.at(-1);
+      assert.equal(extraRequest.kind, "extra");
+      assert.equal(extraRequest.count, 4);
+      assert.equal(extraRequest.expectedTotal, 0);
+      await page.reload();
+      await page.getByRole("button", { name: "この開催を選択", exact: true }).click();
+      await page.getByRole("button", { name: "同じ配布IDで再送して確認", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "この配布IDは反映済みです。" }).waitFor();
+      assert.deepEqual(bulkRequests.at(-1), extraRequest);
+      assert.equal(adminRuns[0].extraReleased, 4);
+      await page.locator("summary").filter({ hasText: /^個別付与$/ }).click();
+      await page.getByRole("combobox", { name: /^種別/ }).selectOption("extra");
+      await page.getByLabel("利用者UID", { exact: true }).fill(uid);
+      await page.getByLabel("付与先の枠", { exact: true }).selectOption("2");
+      await page.getByLabel("付与数", { exact: true }).fill("3");
+      await page.getByLabel("付与理由", { exact: true }).fill("追加分の画面検証");
+      await page.getByRole("button", { name: "新しい付与IDを発行" }).click();
+      await page.getByRole("button", { name: "この付与IDで付与・再送する" }).click();
+      await page.getByRole("status").filter({ hasText: "付与を保存しました。" }).waitFor();
+      assert.equal(calls.filter(call => call.action === "grantQuest").at(-1).input.kind, "extra");
+      assert.equal(calls.filter(call => call.action === "grantQuest").at(-1).input.count, 3);
+      assert.equal(calls.filter(call => call.action === "grantQuest").at(-1).input.slotId, 2);
       await page.setViewportSize({ width: 390, height: 950 });
       await page.goto(`${base}/`);
       const menu = page.getByRole("link", { name: /^ゆめつきクエスト/ });
