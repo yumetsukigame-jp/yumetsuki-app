@@ -211,8 +211,8 @@
 @media (prefers-reduced-motion:reduce) { .cutInImage { animation:none; } }
 
 .runCard { background: #fafbff; }
-.runIntro { display: grid; grid-template-columns: minmax(80px, 144px) minmax(0, 1fr); gap: 16px; align-items: start; }
-.runThumbnail { width: 100%; height: auto; border-radius: 10px; object-fit: contain; }
+.runIntro { display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 1fr); gap: 20px; align-items: center; }
+.runThumbnail { width: 100%; height: auto; max-height: 260px; border-radius: 10px; object-fit: contain; }
 .runIntro h2 { margin: 0; overflow-wrap: anywhere; }
 .runIntro p { margin: 4px 0; line-height: 1.45; }
 .runActions { margin-top: 6px; }
@@ -281,7 +281,8 @@
 .page .rankFooter button { margin: 0; font-size: .82rem; }
 @media (max-width: 480px) {
   .runCard { padding: 12px; }
-  .runIntro { grid-template-columns: 76px minmax(0, 1fr); gap: 10px; }
+  .runIntro { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .runThumbnail { max-height: 230px; }
   .runIntro h2 { font-size: 1.03rem; }
   .page .runActions :is(.playLink, button) { font-size: .88rem; padding-inline: 10px; }
   .rankEntry { gap: 6px; padding-inline: 6px; grid-template-columns: minmax(30px, auto) minmax(0, 1fr) max-content; }
