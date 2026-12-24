@@ -155,6 +155,25 @@ const bonusGrant = (grantId, count = 1, slotId = 1) => ({ runId: "run", uid: "a"
   count, reason: "Bonus fixture", grantId });
 const bonusBulk = (grantId, count = 1, expectedTotal = 0) => ({ runId: "run", kind: "extra",
   count, reason: "Bonus fixture", grantId, expectedTotal });
+test("admins can replace only the thumbnail of a live Quest", async () => {
+  openFixture();
+  const root = data.get(runRef);
+  root.thumbnail = "/quest/menu-thumbnail-v2.jpg";
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  const previous = copy([...data]);
+  const request = { runId: "run", expectedThumbnail: root.thumbnail, thumbnail: "/quest/updated.jpg" };
+  await assert.rejects(call(quest, "adminUpdateQuestThumbnail", request, "a"), { code: "permission-denied" });
+  await assert.rejects(call(quest, "adminUpdateQuestThumbnail", { ...request, thumbnail: "//example.com/image.jpg" }),
+    { code: "invalid-argument" });
+  await assert.rejects(call(quest, "adminUpdateQuestThumbnail", { ...request, expectedThumbnail: "/out-of-date.jpg" }),
+    { code: "aborted" });
+  assert.deepEqual(await call(quest, "adminUpdateQuestThumbnail", request), { thumbnail: request.thumbnail });
+  assert.deepEqual(await call(quest, "adminUpdateQuestThumbnail", request), { thumbnail: request.thumbnail });
+  assert.deepEqual([...data], previous.map(([path, row]) => [path, path === runRef ? { ...row, thumbnail: request.thumbnail } : row]));
+  assert.equal((await call(quest, "getQuest", {}, "a")).run.thumbnail, request.thumbnail);
+  data.get(runRef).endsAt = Date.now() - 1;
+  await assert.rejects(call(quest, "adminUpdateQuestThumbnail", request), { code: "failed-precondition" });
+});
 test("16/14 requires explicit bonus dice, preserves normal entitlement and accepts bonus turn rankings", async () => {
   openFixture(); data.get(runRef).rules.extraTurns = 2;
   await call(quest, "joinQuest", { runId: "run" }, "a");

@@ -44,12 +44,20 @@ export function validateQuestPresentReward(raw: unknown): QuestPresentReward {
   }
   return { winnerCount, selection: "fragment_rank", benefit: { kind: "shipping", name, ...(image ? { image } : {}) } };
 }
+export function validateQuestThumbnail(raw: unknown) {
+  const thumbnail = questText(raw, "画像URL", 2000);
+  const relative = thumbnail.startsWith("/") && !thumbnail.startsWith("//");
+  const secure = /^https:\/\//.test(thumbnail) && URL.canParse(thumbnail);
+  if ((!relative && !secure) || /[\\\u0000-\u0020\u007f]/.test(thumbnail)) {
+    throw new QuestInputError("画像URLが不正です");
+  }
+  return thumbnail;
+}
 export function validateQuestDraft(raw: unknown): QuestDraft {
   const d = questObject(raw, ["title", "description", "thumbnail", "startsAt", "endsAt", "publicFlags", "xAccountList", "accessCode", "rules"]);
   const startsAt = questInteger(d.startsAt, "開始日時", 0, 253402300799999);
   const endsAt = questInteger(d.endsAt, "終了日時", startsAt + 1, startsAt + 366 * 86400000);
-  const thumbnail = questText(d.thumbnail, "画像URL", 2000);
-  if (!(thumbnail.startsWith("/") && !thumbnail.startsWith("//")) && !/^https:\/\//.test(thumbnail)) throw new QuestInputError("画像URLが不正です");
+  const thumbnail = validateQuestThumbnail(d.thumbnail);
   const flags = ["public", "limited", "subscriber", "nibuichi_winner", "x_account_match"];
   if (!Array.isArray(d.publicFlags) || d.publicFlags.length < 1 ||
       d.publicFlags.some(flag => !flags.includes(flag)) || new Set(d.publicFlags).size !== d.publicFlags.length) throw new QuestInputError("公開条件を選んでください");

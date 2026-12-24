@@ -9,7 +9,7 @@ import { grantNanikaRightPlan } from "./nanikaGachaRights";
 import { applyQuestPsa } from "./quest/psa";
 import { forecastQuest, simulateQuest } from "./quest/simulation";
 import { questTurnLimit } from "./quest/dice";
-import { questInteger, questObject, questText, validateQuestDraft, QuestInputError } from "./quest/config";
+import { questInteger, questObject, questText, validateQuestDraft, validateQuestThumbnail, QuestInputError } from "./quest/config";
 import { questPresentReward, questRewardRanked } from "./quest/rewards";
 import { QUEST_MENU_MODES, questMenuMode } from "./quest/menu";
 import { matchingQuestSlots, prepareQuestSlots, questSlotId, slotView, validFragments } from "./quest/slots";
@@ -561,6 +561,23 @@ export const adminSaveQuest = callable(async (raw, context) => {
     return version;
   });
   return { runId: ref.id, version };
+});
+
+export const adminUpdateQuestThumbnail = callable(async (raw, context) => {
+  await administrator(context);
+  const d = questObject(raw, ["runId", "expectedThumbnail", "thumbnail"]);
+  const thumbnail = validateQuestThumbnail(d.thumbnail);
+  const ref = runs.doc(id(d.runId));
+  return db.runTransaction(async tx => {
+    const run = getRun(await tx.get(ref));
+    if (run.state !== "published" || run.closedAt !== undefined || Date.now() >= run.endsAt) {
+      fail("公開中の開催で画像を変更できます");
+    }
+    if (run.thumbnail === thumbnail) return { thumbnail };
+    if (run.thumbnail !== d.expectedThumbnail) fail("画像が更新されています。開催を選び直してください", "aborted");
+    tx.update(ref, { thumbnail });
+    return { thumbnail };
+  });
 });
 
 export const adminListQuest = callable(async (raw, context) => {

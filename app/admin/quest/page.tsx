@@ -12,6 +12,7 @@ import { questCall, questError, questFlags, questGroups } from "@/app/lib/quest"
 import { GACHA_EVENT_FOLDER, GACHA_REGULAR_FOLDER, LEGACY_GACHA_FOLDER } from "@/app/lib/imageFolders";
 import type { QuestDraft, QuestFlag, QuestPublicRun, QuestRules, QuestSimulation } from "@/functions/src/quest/types";
 import { QUEST_MENU_LABELS, type QuestMenuAccess, type QuestMenuMode } from "@/functions/src/quest/menu";
+import { validateQuestThumbnail } from "@/functions/src/quest/config";
 import { QUEST_LEVEL_LIMIT } from "@/functions/src/quest/level";
 import { NANIKA_TIERS, type NanikaTier } from "@/functions/src/nanikaGachaTypes";
 import { questRewardLabel, questPresentReward } from "@/functions/src/quest/rewards";
@@ -270,6 +271,23 @@ export default function QuestAdminPage() {
       setImages(previous => [...new Set([...previous, ...urls.filter((url): url is string => !!url)])]);
     });
   }
+  function updateThumbnail(url: string) {
+    if (editable) change("thumbnail", url);
+    else setForm(previous => ({ ...previous, thumbnail: url }));
+  }
+  let thumbnailPreview: string | undefined;
+  try { thumbnailPreview = validateQuestThumbnail(form.thumbnail); } catch { /* Wait for a valid URL before previewing. */ }
+  const thumbnailPicker = <div className={styles.form}>
+    <div className={styles.imageChoices}>{[...new Set([thumbnailPreview, selected?.thumbnail, ...images])].filter((url): url is string => !!url)
+      .map(url => <button key={url} type="button" aria-label={`画像を選択 ${url.split("/").pop()?.split("?")[0]}`}
+        aria-pressed={thumbnailPreview === url} onClick={() => updateThumbnail(url)}>
+        <Image src={url} width={132} height={88} unoptimized alt="" />
+      </button>)}</div>
+    <div><button type="button" onClick={() => void loadImages(false)}>ガチャと同じレギュラー画像を読み込む</button>
+      <button type="button" onClick={() => void loadImages(true)}>イベント画像を読み込む</button></div>
+    <label>画像URL（選択画像から変更する場合）<input value={form.thumbnail} required maxLength={2000}
+      onChange={event => updateThumbnail(event.target.value)} /></label>
+  </div>;
   const pastRuns = listing?.items.filter(run => run.state === "archived" ||
     (run.endsAt <= Date.now() && !["draft", "settling", "deleting"].includes(run.state))) ?? [];
   function runRow(run: AdminRun) {
@@ -300,6 +318,24 @@ export default function QuestAdminPage() {
     {selected && <section className={styles.panel}>
       <h2>{selected.title} ／ {runStates[selected.state]}</h2>
       <p className={styles.small}>開催ID：{selected.id}</p>
+      {selected.state === "published" && selected.endsAt > Date.now() && <details className={styles.settingsGroup}>
+        <summary>サムネイル画像を変更</summary>
+        <form className={styles.form} onSubmit={event => {
+          event.preventDefault();
+          void work(async () => {
+            await questCall("adminUpdateQuestThumbnail", {
+              runId: selected.id, expectedThumbnail: selected.thumbnail, thumbnail: validateQuestThumbnail(form.thumbnail),
+            });
+            await refreshSelected(selected.id);
+            setStatus("サムネイル画像を変更しました。");
+          });
+        }}>
+          <fieldset className={styles.form} disabled={busy}>
+            {thumbnailPicker}
+            <button className={styles.primary} disabled={!thumbnailPreview || thumbnailPreview === selected.thumbnail}>画像を保存</button>
+          </fieldset>
+        </form>
+      </details>}
       <details className={styles.deleteDetails} open={selected.state === "deleting"}>
         <summary>開催を完全削除</summary>
         <p>参加者・進行・結果も削除します。公開中の開催は停止され、元に戻せません。</p>
@@ -322,20 +358,16 @@ export default function QuestAdminPage() {
       });
     }}>
       <h2>{selected ? `${selected.title} の設定` : "新規開催の設定"}</h2>
-      {selected && <p className={styles.small}>版 {selected.version}。{editable ? "限定コードは保存しません。再保存時に入力してください。" : "公開後の設定は閲覧のみです。"}</p>}
+      {selected && <p className={styles.small}>版 {selected.version}。{editable ? "限定コードは保存しません。再保存時に入力してください。" : "公開後のサムネイル画像は開催一覧から変更できます。"}</p>}
       <fieldset disabled={busy || !editable} className={styles.form}>
         <h3>基本情報</h3>
         <label>開催名<input required maxLength={120} value={form.title} onChange={event => change("title", event.target.value)} /></label>
         <label>開催の説明<textarea maxLength={2000} value={form.description} onChange={event => change("description", event.target.value)} /></label>
         <div className={styles.fields}><label>開始日時（日本時間）<input type="datetime-local" required value={form.startsAt} onChange={event => change("startsAt", event.target.value)} /></label>
           <label>終了日時（日本時間）<input type="datetime-local" required value={form.endsAt} onChange={event => change("endsAt", event.target.value)} /></label></div>
-        <details className={styles.settingsGroup}><summary>サムネイル画像（変更する場合）</summary>
-        <div className={styles.imageChoices}>{[...new Set([form.thumbnail, ...images])].map(url => <button key={url} type="button" aria-label={`画像を選択 ${url.split("/").pop()?.split("?")[0]}`}
-          aria-pressed={form.thumbnail === url} onClick={() => change("thumbnail", url)}><Image src={url} width={132} height={88} unoptimized alt="" /></button>)}</div>
-        <div><button type="button" onClick={() => void loadImages(false)}>ガチャと同じレギュラー画像を読み込む</button>
-          <button type="button" onClick={() => void loadImages(true)}>イベント画像を読み込む</button></div>
-        <label>画像URL（選択画像から変更する場合）<input value={form.thumbnail} required onChange={event => change("thumbnail", event.target.value)} /></label>
-        </details>
+        {editable && <details className={styles.settingsGroup}><summary>サムネイル画像（変更する場合）</summary>
+        {thumbnailPicker}
+        </details>}
         <details className={styles.settingsGroup} open><summary>公開条件・参加対象</summary>
         {Object.entries(questFlags).map(([value, label]) => <label key={value} className={styles.check}><input type="checkbox" checked={form.flags.includes(value as QuestFlag)}
           onChange={event => change("flags", event.target.checked ? [...form.flags, value as QuestFlag] : form.flags.filter(flag => flag !== value))} />{label}</label>)}
