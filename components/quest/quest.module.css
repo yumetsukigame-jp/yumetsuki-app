@@ -255,6 +255,9 @@
 .stageStrip strong { font-size: 1.06rem; }
 .stageStrip small { margin-left: 2px; font-size: .65rem; }
 .page .rankCaption { margin: 10px 0 4px; color: #4b5c78; font-size: .8rem; }
+.rankMinimums { margin-inline-start: 10px; white-space: normal; }
+.rankMinimumLine { display: flex; align-items: center; gap: 8px; margin: 3px 0; color: #4b5c78; font-size: .74rem; }
+.rankMinimumLine::before, .rankMinimumLine::after { content: ""; flex: 1; border-top: 1px dashed #9baac4; }
 .rankList { display: grid; gap: 5px; list-style: none; padding: 0; margin: 8px 0; }
 .rankList:empty { display: none; }
 .rankEntry {

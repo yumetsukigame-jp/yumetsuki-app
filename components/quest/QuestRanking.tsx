@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { questBoard, questNaturalGroup, questStage } from "@/functions/src/quest/engine";
@@ -72,6 +72,14 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
       : data && <p>あなたの記録はまだありません。</p>}
     <Link href={`/quest/ranking?slot=${slotId}`} prefetch={false}>ランキングを見る</Link>
   </section>;
+  const upperSeats = run.rules.upperSeats ?? 0;
+  const lowerSeats = run.rules.lowerSeats ?? 0;
+  const showMinimums = kind === "progress" && !turn && !archive && !!(upperSeats || lowerSeats);
+  const playCount = data?.stages.reduce((total, stage) => total + stage.count, 0) ?? 0;
+  const minimumLines = showMinimums && upperSeats + lowerSeats <= playCount ? [
+    ...(upperSeats > 0 ? [{ index: upperSeats, label: `アド以上・上位${upperSeats}枠の目安` }] : []),
+    ...(lowerSeats > 0 ? [{ index: playCount - lowerSeats, label: `保証・下位${lowerSeats}枠の目安` }] : []),
+  ] : [];
   const Title = archive ? "h2" : "h1";
   return <section className={styles.rankPanel}>
     <header className={styles.rankHero}>
@@ -105,12 +113,24 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
           <span>{stage} {shortStage[stage - 1]}</span><strong>{count}<small>枠</small></strong>
         </li>)}
       </ul>
-      <p className={styles.rankCaption}>評価の目安 · 評価点順</p>
+      <p className={styles.rankCaption}>評価の目安 · 評価点順
+        {showMinimums && <span className={styles.rankMinimums}>
+          設定枠 {upperSeats > 0 && `アド以上 ${upperSeats}枠`}{upperSeats > 0 && lowerSeats > 0 && " ／ "}
+          {lowerSeats > 0 && `保証 ${lowerSeats}枠`}
+        </span>}
+      </p>
     </>}
     {error && <p role="alert">{error}</p>}
     {data?.own && !data.items.some(player => player.id === data.own?.id) &&
       <ol className={styles.rankList} aria-label="あなたの順位">{row(data.own, true)}</ol>}
-    <ol className={styles.rankList}>{data?.items.map(player => row(player, player.id === data.own?.id))}</ol>
+    <ol className={styles.rankList}>{data?.items.map((player, index, items) => {
+      const labels = index > 0 && items[index - 1].score !== player.score
+        ? minimumLines.filter(line => line.index === index).map(line => line.label) : [];
+      return <Fragment key={player.id}>
+        {labels.length > 0 && <li className={styles.rankMinimumLine}>{labels.join(" ／ ")}</li>}
+        {row(player, player.id === data.own?.id)}
+      </Fragment>;
+    })}</ol>
     {busy && <p role="status">順位を読み込んでいます…</p>}
     {data?.items.length === 0 && <p>この時点の記録はまだありません。</p>}
     <div className={styles.rankFooter}>
@@ -118,7 +138,7 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
       <button type="button" disabled={busy} onClick={() => { setBusy(true); setError(""); setReload(value => value + 1); }}>ランキングを更新</button>
     </div>
     <details className={styles.runDetails}><summary>集計のルール</summary>
-      {kind === "progress" ? <p>プレイ枠ごとの評価点で比較します。同点は同順位です。色付きの評価は盤面と得点による目安で、救済や最低人数の調整は開催終了時の結果に反映されます。マップは各枠の現在地です。</p>
+      {kind === "progress" ? <p>プレイ枠ごとの評価点で比較します。同点は同順位です。色付きの評価は盤面と得点による目安で、救済や最低人数の調整は開催終了時の結果に反映されます。マップは各枠の現在地です。{showMinimums && " 設定枠のラインは現在の順位表での目安です。同点の途中には線を引きません。最終集計では各評価の不足分を調整します。"}</p>
         : <p>アカウントごとに全枠のかけらを合算します。塔に到達した枠のかけらは失効します。当選資格は1アカウント1回で、同数の場合は固定順です。</p>}
     </details>
   </section>;
