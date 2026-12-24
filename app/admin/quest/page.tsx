@@ -225,7 +225,9 @@ export default function QuestAdminPage() {
     const run = selected;
     if (!run) return;
     await work(async () => {
-      if (!currentBulk && !window.confirm(`${bulkKind === "extra" ? "追加" : "通常"}サイコロを全体へ配布します。個別分との合計は各枠${bulkLimit}個までです。実行しますか？`)) return;
+      if (!currentBulk && !window.confirm(bulkKind === "extra"
+        ? `追加サイコロ${bulk.count}個分を公開します。各枠は個別付与を含む受取済み分と合計して、追加上限${bulkLimit}個までの残り分だけ受け取れます。実行しますか？`
+        : `通常サイコロを全体へ配布します。個別分との合計は各枠${bulkLimit}個までです。実行しますか？`)) return;
       const request: BulkRequest = currentBulk ?? { runId: run.id, grantId: crypto.randomUUID(),
         ...(bulkKind === "extra" ? { kind: "extra" as const } : {}),
         count: numberValue(bulk.count, "全体への配布数"), reason: bulk.reason.trim(), expectedTotal: bulkReleased };
@@ -243,9 +245,13 @@ export default function QuestAdminPage() {
       }
       clearBulkRequest(run.id);
       await refreshSelected(run.id);
-      setStatus(result.granted
-        ? `全体へ${result.count}個配布しました（${bulkKind === "extra" ? "追加" : "通常"}累計${result.releasedTotal}／${bulkLimit}個）。`
-        : "この配布IDは反映済みです。追加の付与はしていません。");
+      setStatus(request.kind === "extra"
+        ? result.granted
+          ? `追加サイコロ${result.count}個分を公開しました。各枠は残り上限まで受け取れます。（全体公開累計${result.releasedTotal}／${bulkLimit}個分）`
+          : `この配布IDは反映済みです。再公開はしていません。このIDの公開数${result.count}個分・公開時累計${result.releasedTotal}／${bulkLimit}個分。各枠は残り上限まで受け取れます。`
+        : result.granted
+          ? `全体へ${result.count}個配布しました（通常累計${result.releasedTotal}／${bulkLimit}個）。`
+          : "この配布IDは反映済みです。追加の付与はしていません。");
     });
   }
   async function loadImages(event: boolean) {
@@ -472,8 +478,11 @@ export default function QuestAdminPage() {
       <h2>サイコロの全体配布</h2>
       {(selected.rules.distribution.mode === "admin" || (selected.rules.extraTurns ?? 0) > 0 || currentBulk) ? <>
         <p>基本{selected.rules.maxTurns}回・追加上限{selected.rules.extraTurns ?? 0}回</p>
-        <p>全体への配布済み累計：{bulkReleased}／{bulkLimit}個（{bulkKind === "extra" ? "追加" : "通常"}）</p>
-        <p className={styles.small}>全アカウントの各許可枠へ独立して配布します。追加分は通常配布の方式に関係なく利用でき、個別分との合計は各枠の追加上限までです。</p>
+        {bulkKind === "extra" ? <p>追加サイコロの全体公開累計：{bulkReleased}／{bulkLimit}個分</p>
+          : <p>全体への配布済み累計：{bulkReleased}／{bulkLimit}個（通常）</p>}
+        <p className={styles.small}>{bulkKind === "extra"
+          ? "追加分はどの通常配布方式でも公開できます。各枠は、個別付与を含む受取済み分と合計して、追加上限までの残り分だけ受け取れます。すでに上限まで受け取った枠の今回の受取は０個です。"
+          : "全アカウントの各許可枠へ独立して配布します。途中参加・追加枠も受け取れます。個別分との合計は各枠の基本上限までです。"}</p>
         <form className={styles.form} onSubmit={event => { event.preventDefault(); void releaseBulkDice(); }}>
           <label>全体配布の種別<select aria-label="全体配布の種別" value={bulkKind} disabled={!!currentBulk}
             onChange={event => { const kind = event.target.value as "normal" | "extra"; setBulk({ ...bulk, kind,

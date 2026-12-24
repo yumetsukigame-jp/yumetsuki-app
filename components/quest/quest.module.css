@@ -174,7 +174,7 @@
 .questOperation .psaPanel small { font-size:.75rem; }
 .gameLayout .diceControls { position:sticky; top:8px; z-index:6; max-width:520px; margin:6px auto; padding:6px; border:1px solid #a6854d; border-radius:12px; background:#fff6df; }
 .page .completion { padding:10px; background:#e4eff9; border-left:4px solid #354e86; border-radius:8px; font-weight:750; }
-.page .diceWaiting { font-size:.85rem; margin:8px 0; }
+.page .diceWaiting { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:.85rem; margin:8px 0; }
 .previewHighlights { list-style:none; display:flex; flex-wrap:wrap; gap:4px; padding:0; margin:8px 0; font-size:.85rem; }
 .previewHighlights li { display:flex; gap:6px; align-items:start; padding:4px 8px; border-radius:8px; background:#fff1cc; }
 .previewHighlights b { color:#654611; flex-shrink:0; }

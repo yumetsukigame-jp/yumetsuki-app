@@ -62,7 +62,9 @@ async function main() {
       let nextDie = 6, psaReservedCount = 0;
       let rankingOwnAbsent = false;
       let menuAccess = { mode: "admin", version: 0, allowed: true }, menuFails = false;
-      const pendingDice = () => !player ? 0 : run.rules.distribution.mode === "admin" ? dueDice
+      const pendingDice = () => !player ? 0 : run.rules.distribution.mode === "admin"
+        ? Math.min(Math.max(0, run.rules.maxTurns - player.normalGranted),
+          dueDice + Math.max(0, (run.adminReleased ?? 0) - (player.bulkGranted ?? 0)))
         : Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, Date.now()) - player.normalGranted);
       const pendingExtraDice = () => !player ? 0 : Math.max(0, Math.min(
         (run.extraReleased ?? 0) - (player.extraBulkGranted ?? 0),
@@ -140,7 +142,9 @@ async function main() {
           if (saves.has(input.requestId)) result = { player: saves.get(input.requestId), replay: true };
           else {
             assert.equal(input.version, player.version);
-            player.normalGranted += pendingDice(); dueDice = 0;
+            const normal = pendingDice();
+            player.normalGranted += normal; dueDice = 0;
+            if (run.rules.distribution.mode === "admin") player.bulkGranted = (player.bulkGranted ?? 0) + normal;
             const extra = pendingExtraDice();
             player.extraGranted = (player.extraGranted ?? 0) + extra;
             player.extraBulkGranted = (player.extraBulkGranted ?? 0) + extra;
@@ -414,7 +418,7 @@ async function main() {
       run.startsAt = Date.now() - hour + 5000; run.endsAt = Date.now() + 3 * hour;
       player = createPlayer({ used: 2, normalGranted: 2, version: 2 });
       await page.reload();
-      await page.getByText(/次のサイコロは.*（2個・日本時間）/).waitFor();
+      await page.getByText(/次の通常サイコロは.*（2個・日本時間）/).waitFor();
       assert.equal(await page.getByRole("button", { name: "星のサイコロを振る", exact: true }).count(), 0);
       const reloadCount = calls.filter(call => call.action === "getQuest").length;
       await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor();
@@ -431,13 +435,13 @@ async function main() {
       const dailyReleased = releasedQuestDice(run.rules, run.startsAt, run.endsAt, Date.now());
       player = createPlayer({ used: dailyReleased, normalGranted: dailyReleased });
       await page.reload();
-      await page.getByText(/次のサイコロは.*（1個・日本時間）/).waitFor();
+      await page.getByText(/次の通常サイコロは.*（1個・日本時間）/).waitFor();
       const scheduledAt = Date.now() + hour;
       run.rules = { ...rules, distribution: { ...rules.distribution, mode: "schedule",
         releaseAt: [run.startsAt, scheduledAt, scheduledAt, ...Array(11).fill(scheduledAt + hour)] } };
       player = createPlayer({ used: 1, normalGranted: 1 });
       await page.reload();
-      await page.getByText(/次のサイコロは.*（2個・日本時間）/).waitFor();
+      await page.getByText(/次の通常サイコロは.*（2個・日本時間）/).waitFor();
       run.endsAt = Date.now() - 1;
       await page.reload();
       await page.getByText("結果を集計中", { exact: true }).waitFor();
@@ -587,6 +591,7 @@ async function main() {
       questReloadDelay = 0;
       const showState = async (overrides = {}, ruleOverrides = {}, reservedCount = 0) => {
         run.state = "published";
+        run.adminReleased = 0; run.extraReleased = 0;
         run.startsAt = Date.now() - 600000;
         run.endsAt = Date.now() + 3600000;
         run.rules = { ...rules, boardVersion: "quest-board-v3", psaLimit: 2, ...ruleOverrides };
@@ -751,7 +756,7 @@ async function main() {
       await allFaces.waitFor();
       assert.equal(await highlights.count(), 0);
       await showState({ normalGranted: 0 });
-      await page.getByText("次の配布をお待ちください。次のサイコロは開催者の指定で配布されます。", { exact: true }).waitFor();
+      await page.getByText("次の通常配布をお待ちください。", { exact: true }).waitFor();
       assert.equal(await roll.count(), 0);
       dueDice = 2;
       await page.reload();
@@ -781,15 +786,29 @@ async function main() {
       assert.equal(await roll.count(), 0);
       assert.equal(await allFaces.count(), 0);
       assert.doesNotMatch(await page.locator("body").innerText(), /次のサイコロは|ゴールまで最短あと/);
-      for (const baseTurns of [8, 14]) {
+      for (const [baseTurns, kind] of [[8, "bulk"], [14, "bulk"], [14, "individual"]]) {
         run.extraReleased = 0;
         await showState({ used: baseTurns, normalGranted: baseTurns, tileId: "s1-01" },
           { maxTurns: baseTurns, extraTurns: 2, workCalendar: false, psaLimit: 0 });
-        await page.getByText(new RegExp(`${baseTurns}回の基本分を完了`)).waitFor();
+        await page.getByText("追加サイコロの配布をお待ちください。", { exact: true }).waitFor();
         assert.equal(await roll.count(), 0);
-        run.extraReleased = 2;
-        await page.reload();
-        await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor();
+        if (kind === "bulk") run.extraReleased = 2;
+        else { player.extraGranted = 2; player.version++; }
+        const checkDistribution = page.getByRole("button", { name: "配布を確認", exact: true });
+        assert.equal(await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).count(), 0);
+        const beforeCheck = calls.filter(call => call.action === "getQuest").length;
+        questReloadDelay = 600;
+        await checkDistribution.evaluate(button => { button.click(); button.click(); });
+        await page.waitForFunction(() => [...document.querySelectorAll("button")]
+          .find(button => button.textContent === "配布を確認")?.disabled);
+        if (kind === "bulk") await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor();
+        else await roll.waitFor();
+        assert.equal(calls.filter(call => call.action === "getQuest").length, beforeCheck + 1);
+        questReloadDelay = 0;
+        if (baseTurns === 14 && kind === "bulk") {
+          await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).click();
+          await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor({ state: "detached" });
+        }
         nextDie = 1;
         for (const extraTurn of [1, 2]) {
           await roll.click();
@@ -811,6 +830,66 @@ async function main() {
         assert.ok(calls.some(call => call.action === "listQuestProgress" && call.input.turn === baseTurns + 2));
       }
       run.extraReleased = 0;
+      for (const mode of ["daily", "interval", "schedule"]) {
+        const now = Date.now(), hour = 3600000, day = 24 * hour;
+        await showState({ used: 14, normalGranted: 12, extraGranted: 2, tileId: "s1-01" },
+          { extraTurns: 2, workCalendar: false, psaLimit: 0, distribution: { ...rules.distribution, mode,
+            dailyStartHourJst: 6, intervalHours: 1, intervalCount: 1,
+            releaseAt: mode === "schedule" ? [...Array(12).fill(now - 60000), now + hour, now + 2 * hour] : [] } });
+        run.startsAt = now - (mode === "daily" ? 11 * day : mode === "interval" ? 11 * hour : 600000);
+        run.endsAt = now + (mode === "daily" ? 3 * day : 3 * hour);
+        await page.reload();
+        await page.getByText(/次の通常サイコロは.*日本時間/).waitFor();
+        await page.locator('[class*="operationCounts"]').getByText("14／14回", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/基本分を完了/).count(), 0);
+        assert.equal(await roll.count(), 0);
+        assert.equal(await page.getByRole("button", { name: "配布を確認", exact: true }).count(), 0);
+      }
+      for (const kind of ["bulk", "individual"]) {
+        await showState({ used: 14, normalGranted: 12, extraGranted: 2, tileId: "s1-01",
+          bulkGranted: kind === "bulk" ? 8 : 0 }, { extraTurns: 2, workCalendar: false, psaLimit: 0 });
+        run.adminReleased = kind === "bulk" ? 8 : 0;
+        await page.getByText("次の通常配布をお待ちください。", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/基本分を完了/).count(), 0);
+        if (kind === "bulk") run.adminReleased = 10;
+        else { player.normalGranted += 2; player.version++; }
+        await page.getByRole("button", { name: "配布を確認", exact: true }).click();
+        if (kind === "bulk") {
+          await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).click();
+          await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).waitFor({ state: "detached" });
+        }
+        await roll.waitFor();
+        nextDie = 1;
+        for (const used of [15, 16]) {
+          await roll.click(); await waitForPlayback();
+          await page.locator('[class*="operationCounts"]').getByText(`${used}／14回`, { exact: true }).waitFor();
+        }
+        assert.equal(player.normalGranted, 14); assert.equal(player.extraGranted, 2);
+        assert.equal(await page.getByRole("button", { name: "配布を確認", exact: true }).count(), 0);
+      }
+      await showState({ used: 13, normalGranted: 12, extraGranted: 2, tileId: "s1-01" },
+        { extraTurns: 2, workCalendar: false, psaLimit: 0,
+          distribution: { ...rules.distribution, mode: "interval", intervalHours: 1, intervalCount: 1 } });
+      run.startsAt = Date.now() - 11 * 3600000; run.endsAt = Date.now() + 1800000;
+      await page.reload();
+      await roll.waitFor(); nextDie = 1; await roll.click(); await waitForPlayback();
+      assert.equal(player.used, 14);
+      assert.equal(await page.getByText(/次の通常サイコロは/).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "配布を確認", exact: true }).count(), 0);
+      await showState({ used: 14, normalGranted: 14, extraGranted: 2, tileId: "s1-01" },
+        { extraTurns: 2, workCalendar: false, psaLimit: 0 });
+      run.extraReleased = 2;
+      await page.getByRole("button", { name: "進捗を更新", exact: true }).click();
+      await roll.waitFor();
+      assert.equal(player.extraGranted, 2);
+      assert.equal(await page.getByRole("button", { name: "サイコロ2個を受け取る", exact: true }).count(), 0);
+      for (const used of [15, 16]) { nextDie = 1; await roll.click(); await waitForPlayback(); assert.equal(player.used, used); }
+      assert.equal(player.extraGranted, 2);
+      await showState({ used: 14, normalGranted: 14, tileId: "s1-01" }, { extraTurns: 2 });
+      run.endsAt = Date.now() - 1;
+      await page.reload();
+      await page.getByText("結果を集計中", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "配布を確認", exact: true }).count(), 0);
       await showState({ used: 3, normalGranted: 3, tileId: "s3-05", pending: { kind: "branch", steps: 0 }, lastDie: 2 }, { maxTurns: 3 });
       await page.getByRole("heading", { name: "進む道を選ぶ", exact: true }).waitFor();
       assert.equal(await page.getByText(/3回の旅を完了/).count(), 0);
@@ -831,10 +910,11 @@ async function main() {
       assert.equal(player.used, 5);
       assert.equal(player.pending, null);
       await showState({ used: 10, tileId: questBoard("quest-board-v3").stages[3].tiles.find(tile => tile.kind === "finish").id,
-        starPoints: 24, reachedStages: [1, 2, 3, 4] });
+        starPoints: 24, reachedStages: [1, 2, 3, 4] }, { extraTurns: 2 });
       await page.getByText("星見の塔に到着 · 現在はアド", { exact: true }).waitFor();
       assert.equal(await roll.count(), 0);
       assert.equal(await allFaces.count(), 0);
+      assert.equal(await page.getByRole("button", { name: "配布を確認", exact: true }).count(), 0);
       assert.doesNotMatch(await page.locator("body").innerText(), /ゴールまで最短あと/);
       await showState({ used: 14, tileId: "s3-15", starPoints: 60, reachedStages: [1, 2, 3], psaFragments: 5, psaReserved: true }, {}, 1);
       run.state = "settling";
@@ -1155,6 +1235,9 @@ async function main() {
       await page.getByRole("status").filter({ hasText: "この配布IDは反映済みです。" }).waitFor();
       assert.deepEqual(bulkRequests.at(-1), extraRequest);
       assert.equal(adminRuns[0].extraReleased, 4);
+      await page.getByText("追加サイコロの全体公開累計：4／7個分", { exact: true }).waitFor();
+      await page.getByRole("status").filter({ hasText: "公開数4個分・公開時累計4／7個分" }).waitFor();
+      await page.getByText(/すでに上限まで受け取った枠の今回の受取は０個です/).waitFor();
       await page.locator("summary").filter({ hasText: /^個別付与$/ }).click();
       await page.getByRole("combobox", { name: /^種別/ }).selectOption("extra");
       await page.getByLabel("利用者UID", { exact: true }).fill(uid);
@@ -1167,6 +1250,13 @@ async function main() {
       assert.equal(calls.filter(call => call.action === "grantQuest").at(-1).input.kind, "extra");
       assert.equal(calls.filter(call => call.action === "grantQuest").at(-1).input.count, 3);
       assert.equal(calls.filter(call => call.action === "grantQuest").at(-1).input.slotId, 2);
+      await page.getByLabel("今回全体へ配る個数", { exact: true }).fill("3");
+      await page.getByRole("button", { name: "全体へサイコロを配布する", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "追加サイコロ3個分を公開しました。各枠は残り上限まで受け取れます。" }).waitFor();
+      await page.getByRole("status").filter({ hasText: "全体公開累計7／7個分" }).waitFor();
+      await page.getByText("追加サイコロの全体公開累計：7／7個分", { exact: true }).waitFor();
+      assert.equal(adminRuns[0].extraReleased, 7);
+      assert.equal(await page.getByRole("button", { name: "全体へサイコロを配布する", exact: true }).isEnabled(), false);
       await page.setViewportSize({ width: 390, height: 950 });
       await page.goto(`${base}/`);
       const menu = page.getByRole("link", { name: /^ゆめつきクエスト/ });

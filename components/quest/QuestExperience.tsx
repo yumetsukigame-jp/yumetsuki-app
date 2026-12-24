@@ -285,6 +285,10 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const availableDice = player && run ? Math.max(0, Math.min(questTurnLimit(run.rules),
     player.normalGranted + (player.extraGranted ?? 0) + dueDice) - player.used) : 0;
   const nextRelease = run ? questNextDiceRelease(run.rules, run.startsAt, run.endsAt, clock) : null;
+  const atFinish = !!player && questTile(player.tileId).kind === "finish";
+  const normalRemaining = player && run ? Math.max(0, run.rules.maxTurns - player.normalGranted - normalDue) : 0;
+  const waitingNormal = normalRemaining > 0 && (run?.rules.distribution.mode === "admin" || !!nextRelease);
+  const extraRemaining = player && run ? Math.max(0, (run.rules.extraTurns ?? 0) - (player.extraGranted ?? 0) - extraDue) : 0;
   const canRoll = open && !view?.reason && !!player && !player.result && !player.pending &&
     player.used < questTurnLimit(run.rules) && questTile(player.tileId).kind !== "finish" && availableDice > 0;
   const evaluation = player && run ? player.result ?? questResult(player, run.rules) : null;
@@ -296,7 +300,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const remaining = player && run ? Math.max(0, run.rules.maxTurns - player.used, availableDice) : 0;
   const levelLimit = run && player ? questLevelLimit(run.rules, player.level) : QUEST_LEVEL_LIMIT;
   const routePending = player?.pending?.kind === "branch" && (player.pending.steps > 0 || run?.rules.boardVersion === "quest-board-v3") || player?.pending?.kind === "shortcut";
-  const journeyOpen = open && !!player && (remaining > 0 || routePending) && questTile(player.tileId).kind !== "finish";
+  const journeyOpen = open && !!player && (remaining > 0 || routePending || waitingNormal) && !atFinish;
   const forecast = journeyOpen && !busy && !pending ? view?.forecast : null;
   const counts = forecast?.groups;
   const likely = counts ? rankOrder.reduce((best, group) => counts[group] > counts[best] ? group : best) : null;
@@ -312,7 +316,11 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     : null;
   const canRescue = open && !view?.reason && player && run.rules.rescue.enabled && !player.rescueUsed && player.rescueCredits > 0 &&
     player.used >= run.rules.rescue.fromTurn && player.score < run.rules.rescue.belowScore;
-  const completed = !!player && !player.pending && ((player.used >= (run?.rules.maxTurns ?? 0) && availableDice === 0) || questTile(player.tileId).kind === "finish");
+  const completed = !!player && !player.pending && (atFinish ||
+    (player.used >= (run?.rules.maxTurns ?? 0) && availableDice === 0 && !normalDue && !waitingNormal && !extraRemaining));
+  const canCheckDistribution = open && !!player && !player.result && !player.pending && !pending && !view?.reason &&
+    !atFinish && availableDice === 0 && !dueDice &&
+    (extraRemaining > 0 || (run?.rules.distribution.mode === "admin" && normalRemaining > 0));
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
   const progressGauge = run && player && <div className={styles.gradeProgress}>
     <div className={styles.meter} role="meter" aria-label="実績の星務達成率" aria-valuenow={questPercent(player.score, run.rules)} aria-valuemin={0} aria-valuemax={100}>
@@ -570,10 +578,15 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <button disabled={busy || !!view?.reason} onClick={() => void act("shortcut-use")}>抜け道を使って庭へ進む</button>
                 <button disabled={busy || !!view?.reason} onClick={() => void act("shortcut-skip")}>今回は見送る</button>
               </div>}
-              {!pending && !completed && !settling && open && !player.pending && !canRoll && !dueDice &&
-                <p className={styles.diceWaiting}>{nextRelease ? `次のサイコロは${formatJstDateTime(new Date(nextRelease.at))}（${nextRelease.count}個・日本時間）`
-                  : run.rules.distribution.mode === "admin" ? "次の配布をお待ちください。次のサイコロは開催者の指定で配布されます。"
-                  : "予定されていたサイコロの配布はすべて完了しました。"}</p>}
+              {!pending && !completed && !settling && open && !player.result && !player.pending && !canRoll && !dueDice &&
+                <div className={styles.diceWaiting}>
+                  <span>{waitingNormal && nextRelease ? `次の通常サイコロは${formatJstDateTime(new Date(nextRelease.at))}（${nextRelease.count}個・日本時間）`
+                    : waitingNormal ? "次の通常配布をお待ちください。"
+                    : extraRemaining > 0 ? "追加サイコロの配布をお待ちください。"
+                    : "予定されていたサイコロの配布はすべて完了しました。"}</span>
+                  {canCheckDistribution && <button type="button" disabled={busy || !!overlay || !!frames.length}
+                    onClick={() => void operation(reload)}>配布を確認</button>}
+                </div>}
             </div>
           </QuestBoard>
         </div>
