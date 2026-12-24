@@ -174,6 +174,64 @@ test("admins can replace only the thumbnail of a live Quest", async () => {
   data.get(runRef).endsAt = Date.now() - 1;
   await assert.rejects(call(quest, "adminUpdateQuestThumbnail", request), { code: "failed-precondition" });
 });
+test("live dice changes preserve received and unclaimed public grants across modes", async t => {
+  let now = 1800000000000;
+  t.mock.method(Date, "now", () => now);
+  openFixture();
+  const initial = data.get(runRef);
+  Object.assign(initial, { adminReleased: 4, endsAt: now + 86400000 });
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await act(1, "initial-four", "sync");
+  await call(quest, "grantQuest", { runId: "run", uid: "a", slotId: 1, grantId: "personal",
+    kind: "normal", count: 2, reason: "Individual test grant" });
+
+  const change = (revision, mode, fields = {}) => call(quest, "adminUpdateQuestDistribution", {
+    runId: "run", revision, distribution: { mode, releaseAt: [], dailyStartHourJst: 0, ...fields },
+  });
+  await assert.rejects(change(0, "schedule", { releaseAt: [now] }), { code: "invalid-argument" });
+  assert.deepEqual(await change(0, "schedule", { releaseAt: [now + 1000, now + 1000, now + 9000] }), { carried: 4 });
+  assert.equal((await call(quest, "getQuest", { slotId: 1 }, "a")).dueDice, 0);
+  assert.equal((await call(quest, "getQuest", { slotId: 2 }, "a")).dueDice, 4);
+  const { questNextNormalRelease } = require("../lib/quest/distribution");
+  assert.deepEqual(questNextNormalRelease(data.get(runRef), now), { at: now + 1000, count: 2 });
+  await assert.rejects(change(0, "admin"), { code: "aborted" });
+  now += 2000;
+  assert.deepEqual(await change(1, "admin"), { carried: 6 });
+  assert.equal((await call(quest, "getQuest", { slotId: 1 }, "a")).dueDice, 2);
+  await act(1, "carry-two", "sync");
+  assert.equal(data.get(playPath(1)).normalGranted, 8);
+  assert.equal(data.get(playPath(1)).bulkGranted, 6);
+  await call(quest, "adminReleaseQuestDice", { runId: "run", grantId: "after-edit",
+    expectedTotal: 6, count: 2, reason: "Manual test grant" });
+  assert.equal((await call(quest, "getQuest", { slotId: 2 }, "a")).dueDice, 8);
+  assert.deepEqual(await change(2, "interval", { intervalHours: 1, intervalCount: 3 }), { carried: 8 });
+  assert.deepEqual(questNextNormalRelease(data.get(runRef), now), { at: now + 3600000, count: 3 });
+  assert.equal((await call(quest, "getQuest", { slotId: 1 }, "a")).dueDice, 2);
+  now += 3600000;
+  await act(1, "interval-release", "sync");
+  assert.equal(data.get(playPath(1)).normalGranted, 13);
+  assert.deepEqual(await change(3, "admin"), { carried: 11 });
+  assert.equal((await call(quest, "getQuest", { slotId: 2 }, "a")).dueDice, 11);
+});
+test("a first edit of a legacy automatic schedule counts past automatic claims exactly once", async t => {
+  let now = 1800000000000;
+  t.mock.method(Date, "now", () => now);
+  openFixture();
+  const run = data.get(runRef);
+  run.rules.distribution = { mode: "schedule", dailyStartHourJst: 0, releaseAt: [now - 1000, now + 1000, now + 1000] };
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await act(1, "legacy-one", "sync");
+  assert.equal(data.get(playPath(1)).bulkGranted, undefined);
+  now += 2000;
+  const changed = await call(quest, "adminUpdateQuestDistribution", { runId: "run", revision: 0,
+    distribution: { mode: "admin", releaseAt: [], dailyStartHourJst: 0 } });
+  assert.equal(changed.carried, 3);
+  assert.equal((await call(quest, "getQuest", { slotId: 1 }, "a")).dueDice, 2);
+  assert.equal((await call(quest, "getQuest", { slotId: 2 }, "a")).dueDice, 3);
+  await act(1, "legacy-carry", "sync");
+  assert.equal(data.get(playPath(1)).normalGranted, 3);
+  assert.equal(data.get(playPath(1)).bulkGranted, 3);
+});
 test("16/14 requires explicit bonus dice, preserves normal entitlement and accepts bonus turn rankings", async () => {
   openFixture(); data.get(runRef).rules.extraTurns = 2;
   await call(quest, "joinQuest", { runId: "run" }, "a");

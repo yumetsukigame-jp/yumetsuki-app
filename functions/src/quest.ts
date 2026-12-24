@@ -4,12 +4,13 @@ import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 import { FieldPath, FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getYesterdayJST6 } from "./common/date";
 import { matchesXAccountRow } from "./common/normalize";
-import { advanceQuest, initialQuestState, questReleaseKeys, questResult, releasedQuestDice, QuestRuleError } from "./quest/engine";
+import { advanceQuest, initialQuestState, questNextDiceRelease, questReleaseKeys, questResult, QuestRuleError } from "./quest/engine";
 import { grantNanikaRightPlan } from "./nanikaGachaRights";
 import { applyQuestPsa } from "./quest/psa";
 import { forecastQuest, simulateQuest } from "./quest/simulation";
+import { questNormalReleased, questPublicDiceReceived } from "./quest/distribution";
 import { questTurnLimit } from "./quest/dice";
-import { questInteger, questObject, questText, validateQuestDraft, validateQuestThumbnail, QuestInputError } from "./quest/config";
+import { questInteger, questObject, questText, validateQuestDistribution, validateQuestDraft, validateQuestThumbnail, QuestInputError } from "./quest/config";
 import { questPresentReward, questRewardRanked } from "./quest/rewards";
 import { QUEST_MENU_MODES, questMenuMode } from "./quest/menu";
 import { matchingQuestSlots, prepareQuestSlots, questSlotId, slotView, validFragments } from "./quest/slots";
@@ -27,6 +28,7 @@ type Run = Omit<QuestDraft, "accessCode"> & {
   version: number; state: QuestPublicRun["state"]; codeHash: string;
   simulation?: unknown; simulatedVersion?: number; confirmations?: string;
   adminReleased?: number;
+  distributionTransition?: QuestPublicRun["distributionTransition"];
   extraReleased?: number;
   psaReservedCount?: number;
   selection?: { phase: SettlementPhase; count: number; totals?: { upper: number; lower: number }; cursor?: { value: number; id: string } };
@@ -73,12 +75,18 @@ function publicRun(snapshot: Snap): QuestPublicRun {
     startsAt: run.startsAt, endsAt: run.endsAt, publicFlags: run.publicFlags, rules: run.rules,
     version: run.version, state: run.state, adminReleased: run.adminReleased ?? 0,
     extraReleased: run.extraReleased ?? 0,
+    ...(run.distributionTransition ? { distributionTransition: run.distributionTransition } : {}),
     psaRemaining: Math.max(0, (run.rules.psaLimit ?? 0) - (run.psaReservedCount ?? 0)),
     ...(run.rewardSnapshot ? { rewardSnapshot: run.rewardSnapshot } : {}),
     ...(run.state === "archived" && run.summary ? { summary: run.summary } : {}) };
 }
 function normalReleases(run: Run, player: QuestPlayer, now: number) {
   if (now < run.startsAt) return [];
+  if (run.distributionTransition) {
+    const received = questPublicDiceReceived(run, player);
+    const count = Math.max(0, Math.min(questNormalReleased(run, now) - received, run.rules.maxTurns - player.normalGranted));
+    return Array.from({ length: count }, (_, index) => `distribution-${received + index + 1}`);
+  }
   const keys = run.rules.distribution.mode === "admin"
     ? Array.from({ length: run.adminReleased ?? 0 }, (_, index) => `bulk-${index + 1}`).slice(player.bulkGranted ?? 0)
     : questReleaseKeys(run.rules, run.startsAt, run.endsAt, now).slice(player.normalGranted);
@@ -235,9 +243,7 @@ export const getQuest = callable(async (raw, context) => {
   const p = view.player;
   const due = p ? normalReleases(run, p, Date.now()).length : 0;
   const dueExtra = p ? extraReleases(run, p, Date.now()).length : 0;
-  const scheduledTotal = run.rules.distribution.mode === "admin"
-    ? (p?.normalGranted ?? 0) + due
-    : releasedQuestDice(run.rules, run.startsAt, run.endsAt, run.endsAt - 1);
+  const scheduledTotal = p ? p.normalGranted + normalReleases(run, p, run.endsAt - 1).length : 0;
   const forecast = p && !p.result && run.state === "published" && Date.now() < run.endsAt
     ? forecastQuest(p, run.rules, Math.min(run.rules.maxTurns, Math.max(p.normalGranted, scheduledTotal)) +
       (p.extraGranted ?? 0) + dueExtra)
@@ -324,8 +330,10 @@ export const actQuest = callable(async (raw, context) => {
     const releases = normalReleases(run, p, now);
     const bonusReleases = extraReleases(run, p, now);
     const due = releases.length + bonusReleases.length;
+    if (run.distributionTransition || run.rules.distribution.mode === "admin") {
+      p.bulkGranted = questPublicDiceReceived(run, p) + releases.length;
+    }
     p.normalGranted += releases.length;
-    if (run.rules.distribution.mode === "admin") p.bulkGranted = (p.bulkGranted ?? 0) + releases.length;
     if (bonusReleases.length) {
       p.extraGranted = (p.extraGranted ?? 0) + bonusReleases.length;
       p.extraBulkGranted = (p.extraBulkGranted ?? 0) + bonusReleases.length;
@@ -561,6 +569,49 @@ export const adminSaveQuest = callable(async (raw, context) => {
     return version;
   });
   return { runId: ref.id, version };
+});
+
+export const adminUpdateQuestDistribution = callable(async (raw, context) => {
+  await administrator(context);
+  const d = questObject(raw, ["runId", "revision", "distribution"]);
+  const revision = questInteger(d.revision, "配布方式の版", 0, Number.MAX_SAFE_INTEGER - 1);
+  const ref = runs.doc(id(d.runId));
+  return db.runTransaction(async tx => {
+    const [snapshot, pointer] = await Promise.all([tx.get(ref), tx.get(current)]);
+    const run = getRun(snapshot);
+    const now = Date.now();
+    assertOpen(run, pointer, ref.id, now);
+    if (revision !== (run.distributionTransition?.revision ?? 0)) {
+      fail("配布方式が更新されています。開催を選び直してください", "aborted");
+    }
+    const carried = questNormalReleased(run, now);
+    const remaining = run.rules.maxTurns - carried;
+    const distribution = validateQuestDistribution(d.distribution, now + 1, run.endsAt, remaining);
+    const currentDistribution = run.rules.distribution;
+    const sameSchedule = currentDistribution.releaseAt.filter(at => at > now).join(",") === distribution.releaseAt.join(",");
+    if (currentDistribution.mode === distribution.mode && sameSchedule &&
+        currentDistribution.dailyStartHourJst === distribution.dailyStartHourJst &&
+        currentDistribution.intervalHours === distribution.intervalHours &&
+        currentDistribution.intervalCount === distribution.intervalCount) return { carried };
+    const rules = { ...run.rules, distribution };
+    let startsAt = now;
+    if (distribution.mode === "interval") startsAt += (distribution.intervalHours ?? 24) * 3600000;
+    if (distribution.mode === "daily") {
+      startsAt = questNextDiceRelease(rules, now, run.endsAt, now)?.at ?? run.endsAt;
+    }
+    if (distribution.mode !== "admin" && remaining > 0 && startsAt >= run.endsAt) {
+      fail("開催終了までに次の配布日時がありません");
+    }
+    tx.update(ref, {
+      rules,
+      adminReleased: carried,
+      distributionTransition: {
+        revision: revision + 1, startsAt, carried,
+        firstMode: run.distributionTransition?.firstMode ?? run.rules.distribution.mode,
+      },
+    });
+    return { carried };
+  });
 });
 
 export const adminUpdateQuestThumbnail = callable(async (raw, context) => {

@@ -12,6 +12,7 @@ import { questCall, questError, questFlags, questGroups } from "@/app/lib/quest"
 import { GACHA_EVENT_FOLDER, GACHA_REGULAR_FOLDER, LEGACY_GACHA_FOLDER } from "@/app/lib/imageFolders";
 import type { QuestDraft, QuestFlag, QuestPublicRun, QuestRules, QuestSimulation } from "@/functions/src/quest/types";
 import { QUEST_MENU_LABELS, type QuestMenuAccess, type QuestMenuMode } from "@/functions/src/quest/menu";
+import { questDiceBatches, questNormalReleased } from "@/functions/src/quest/distribution";
 import { validateQuestThumbnail } from "@/functions/src/quest/config";
 import { QUEST_LEVEL_LIMIT } from "@/functions/src/quest/level";
 import { NANIKA_TIERS, type NanikaTier } from "@/functions/src/nanikaGachaTypes";
@@ -63,7 +64,7 @@ function newForm() {
   return { maxTurns: "14", extraTurns: "0", nibuichiExtraLimit: "0", workCalendar: true, psaRanking: true, rewardKind: "" as "" | "legacy" | "nanika_right" | "shipping", rewardTier: "" as "" | NanikaTier, rewardName: "", rewardImage: "", upperSeats: "0", lowerSeats: "0", psaLimit: "0", title: "", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg", startsAt: "", endsAt: "",
     flags: ["public"] as QuestFlag[], xText: "", accessCode: "",
     numbers: Object.fromEntries(Object.entries(recommendedNumbers).map(([key, value]) => [key, String(value)])) as Record<Numeric, string>,
-    distribution: "" as "" | QuestRules["distribution"]["mode"], releaseAt: Array<string>(99).fill(""), dailyHour: "", intervalHours: "24", intervalCount: "1",
+    distribution: "" as "" | QuestRules["distribution"]["mode"], releaseBatches: [] as { at: string; count: string }[], dailyHour: "", intervalHours: "24", intervalCount: "1",
     rescue: "" as "" | "yes" | "no", adminRescue: false, eventSources: [] as QuestRules["rescue"]["eventSources"],
     rescueFrom: "", rescueBelow: "", rescueMax: "", rescueRate: "", rescueTurn: "" };
 }
@@ -80,14 +81,29 @@ function fromRun(run: AdminRun): Form {
     startsAt: localJst(run.startsAt), endsAt: localJst(run.endsAt), flags: run.publicFlags,
     xText: run.xAccountList.join("\n"), accessCode: "",
     numbers: Object.fromEntries(Object.keys(numericFields).map(key => [key, String(r[key as Numeric])])) as Record<Numeric, string>,
-    distribution: r.distribution.mode, releaseAt: Array.from({ length: 99 }, (_, index) =>
-      r.distribution.releaseAt[index] === undefined ? "" : localJst(r.distribution.releaseAt[index])),
+    distribution: r.distribution.mode, releaseBatches: questDiceBatches(r.distribution.releaseAt)
+      .filter(({ at }) => run.state !== "published" || at > Date.now())
+      .map(({ at, count }) => ({ at: localJst(at), count: String(count) })),
     dailyHour: String(r.distribution.dailyStartHourJst), intervalHours: String(r.distribution.intervalHours ?? 24),
     intervalCount: String(r.distribution.intervalCount ?? 1), rescue: r.rescue.enabled ? "yes" : "no",
     adminRescue: r.rescue.adminEnabled, eventSources: r.rescue.eventSources, rescueFrom: String(r.rescue.fromTurn),
     rescueBelow: String(r.rescue.belowScore), rescueMax: String(r.rescue.maxGrants),
     rescueRate: String(r.rescue.simulationRate * 100), rescueTurn: String(r.rescue.simulationTurn) };
 }
+function toDistribution(form: Form): QuestRules["distribution"] {
+  if (!form.distribution) throw new Error("配布方式を選んでください");
+  return {
+    mode: form.distribution, releaseAt: form.distribution === "schedule" ? form.releaseBatches.flatMap(({ at, count }) => {
+      const dice = numberValue(count, "配布個数");
+      if (!Number.isInteger(dice) || dice < 1 || dice > 99) throw new Error("配布個数は１〜99個です");
+      return Array<number>(dice).fill(parseJstDateTime(at).getTime());
+    }) : [],
+    dailyStartHourJst: form.distribution === "daily" ? numberValue(form.dailyHour, "日次切替時刻") : 0,
+    ...(form.distribution === "interval" ? { intervalHours: numberValue(form.intervalHours, "追加間隔（時間）"),
+      intervalCount: numberValue(form.intervalCount, "１回の追加個数") } : {}),
+  };
+}
+
 function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDraft {
   const maxTurns = numberValue(form.maxTurns, "使用上限");
   if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 99) throw new Error("使用上限は１〜99回です");
@@ -99,12 +115,7 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
   }
   if (!form.distribution || !form.rescue) throw new Error("配布方式と救済の有無を明示的に選んでください");
   const numbers = Object.fromEntries(Object.entries(form.numbers).map(([key, value]) => [key, numberValue(value, numericFields[key as Numeric])])) as Record<Numeric, number>;
-  const distribution: QuestRules["distribution"] = {
-    mode: form.distribution, releaseAt: form.distribution === "schedule" ? form.releaseAt.slice(0,maxTurns).map(value => parseJstDateTime(value).getTime()) : [],
-    dailyStartHourJst: form.distribution === "daily" ? numberValue(form.dailyHour, "日次切替時刻") : 0,
-    ...(form.distribution === "interval" ? { intervalHours: numberValue(form.intervalHours, "追加間隔（時間）"),
-      intervalCount: numberValue(form.intervalCount, "１回の追加個数") } : {}),
-  };
+  const distribution = toDistribution(form);
   const rescue: QuestRules["rescue"] = form.rescue === "no"
     ? { enabled: false, adminEnabled: false, eventSources: [], fromTurn: maxTurns, belowScore: numbers.middleMin,
       maxGrants: 1, simulationRate: 0, simulationTurn: maxTurns }
@@ -288,6 +299,41 @@ export default function QuestAdminPage() {
     <label>画像URL（選択画像から変更する場合）<input value={form.thumbnail} required maxLength={2000}
       onChange={event => updateThumbnail(event.target.value)} /></label>
   </div>;
+  function changeDistribution<K extends "distribution" | "releaseBatches" | "dailyHour" | "intervalHours" | "intervalCount">(key: K, value: Form[K]) {
+    if (editable) change(key, value);
+    else setForm(previous => ({ ...previous, [key]: value }));
+  }
+  const distributionFields = <div className={styles.form}>
+    <label>{editable ? "配布方式" : "変更後の配布方式"}<select required value={form.distribution}
+      onChange={event => changeDistribution("distribution", event.target.value as Form["distribution"])}>
+      <option value="">選択してください</option><option value="admin">管理者が全体・個別に付与</option>
+      <option value="daily">日次で１個</option><option value="interval">指定した時間ごとに指定個数を追加</option>
+      <option value="schedule">日時と個数を指定</option>
+    </select></label>
+    {form.distribution === "daily" && <label>日次切替時刻（日本時間の時、０〜23）<input type="number" min={0} max={23} required value={form.dailyHour}
+      onChange={event => changeDistribution("dailyHour", event.target.value)} /></label>}
+    {form.distribution === "interval" && <div className={styles.fields}>
+      <label>追加間隔（時間）<input type="number" min={1} max={8784} step={1} required value={form.intervalHours}
+        onChange={event => changeDistribution("intervalHours", event.target.value)} /></label>
+      <label>１回の追加個数<input type="number" min={1} max={99} step={1} required value={form.intervalCount}
+        onChange={event => changeDistribution("intervalCount", event.target.value)} /></label>
+    </div>}
+    {form.distribution === "schedule" && <>
+      <p className={styles.small}>必要な配布分だけ日時と個数を追加してください。</p>
+      {form.releaseBatches.map((batch, index) => <div key={index} className={styles.fields}>
+        <label>配布日時（日本時間）<input type="datetime-local" required value={batch.at}
+          onChange={event => changeDistribution("releaseBatches", form.releaseBatches.map((value, i) => i === index ? { ...value, at: event.target.value } : value))} /></label>
+        <label>配布個数<input type="number" required min={1} max={99} value={batch.count}
+          onChange={event => changeDistribution("releaseBatches", form.releaseBatches.map((value, i) => i === index ? { ...value, count: event.target.value } : value))} /></label>
+        <button type="button" onClick={() => changeDistribution("releaseBatches", form.releaseBatches.filter((_, i) => i !== index))}>この日時を削除</button>
+      </div>)}
+      <button type="button" disabled={form.releaseBatches.length >= 99}
+        onClick={() => changeDistribution("releaseBatches", [...form.releaseBatches, { at: "", count: "1" }])}>配布日時を追加</button>
+    </>}
+  </div>;
+  const distributionNames: Record<QuestRules["distribution"]["mode"], string> = {
+    admin: "管理者配布", daily: "日次配布", interval: "時間間隔で配布", schedule: "日時と個数を指定",
+  };
   const pastRuns = listing?.items.filter(run => run.state === "archived" ||
     (run.endsAt <= Date.now() && !["draft", "settling", "deleting"].includes(run.state))) ?? [];
   function runRow(run: AdminRun) {
@@ -301,7 +347,7 @@ export default function QuestAdminPage() {
     <nav className={styles.nav}><Link href="/admin">管理者トップ</Link><Link href="/quest">利用者画面</Link><Link href="/quest/guide">遊び方</Link></nav>
     <h1>ゆめつきクエスト 開催管理</h1>
     <nav className={styles.nav}><a href="#quest-runs">開催一覧</a><a href="#quest-settings">開催設定</a><a href="#quest-menu">メニュー公開範囲</a></nav>
-    <p className={styles.small}>下書き保存 → 設定確認 → 公開。試算は任意です。公開後の設定は変更できません。</p>
+    <p className={styles.small}>下書き保存 → 設定確認 → 公開。試算は任意です。公開後は開催一覧からサムネイルと配布方式を変更できます。</p>
     {error && <p className={styles.error} role="alert">{error}</p>}
     <p role="status">{status}</p>
     {pendingDelete && <div className={styles.notice}><p>「{pendingDelete.title}」の削除結果を確認できていません。</p>
@@ -336,6 +382,29 @@ export default function QuestAdminPage() {
           </fieldset>
         </form>
       </details>}
+      {selected.state === "published" && selected.startsAt <= Date.now() && selected.endsAt > Date.now() && <details className={styles.settingsGroup}>
+        <summary>現在の配布方式を変更</summary>
+        <p>現在の配布方式：{distributionNames[selected.rules.distribution.mode]}</p>
+        <p className={styles.small}>通常分の全体配布済み {questNormalReleased(selected, Date.now())}／{selected.rules.maxTurns}個。受け取り待ちを含む配布済み分は引き継ぎます。</p>
+        <form className={styles.form} onSubmit={event => {
+          event.preventDefault();
+          void work(async () => {
+            const result = await questCall<{ carried: number }>("adminUpdateQuestDistribution", {
+              runId: selected.id, revision: selected.distributionTransition?.revision ?? 0, distribution: toDistribution(form),
+            });
+            setBulk(previous => ({ ...previous, kind: form.distribution === "admin" ? "normal" : "extra",
+              reason: form.distribution === "admin" ? "通常サイコロの全体配布" : "追加サイコロの全体配布" }));
+            await refreshSelected(selected.id);
+            setStatus(`配布方式を変更しました。通常サイコロ${result.carried}個分を引き継ぎました。`);
+          });
+        }}>
+          <fieldset className={styles.form} disabled={busy || !!currentBulk}>
+            {distributionFields}
+            <p className={styles.small}>変更後は新しい予定で配布します。日次は次の切替時刻、時間間隔は保存から設定時間が経過したときに次の分を配布します。</p>
+            <button className={styles.primary}>配布方式を保存</button>
+          </fieldset>
+        </form>
+      </details>}
       <details className={styles.deleteDetails} open={selected.state === "deleting"}>
         <summary>開催を完全削除</summary>
         <p>参加者・進行・結果も削除します。公開中の開催は停止され、元に戻せません。</p>
@@ -358,7 +427,7 @@ export default function QuestAdminPage() {
       });
     }}>
       <h2>{selected ? `${selected.title} の設定` : "新規開催の設定"}</h2>
-      {selected && <p className={styles.small}>版 {selected.version}。{editable ? "限定コードは保存しません。再保存時に入力してください。" : "公開後のサムネイル画像は開催一覧から変更できます。"}</p>}
+      {selected && <p className={styles.small}>版 {selected.version}。{editable ? "限定コードは保存しません。再保存時に入力してください。" : "公開後のサムネイルと配布方式は開催一覧から変更できます。"}</p>}
       <fieldset disabled={busy || !editable} className={styles.form}>
         <h3>基本情報</h3>
         <label>開催名<input required maxLength={120} value={form.title} onChange={event => change("title", event.target.value)} /></label>
@@ -418,20 +487,7 @@ export default function QuestAdminPage() {
         <label>ニブイチ的中での追加付与上限（０で無効）<input type="number" min={0} max={Number(form.extraTurns) || 0}
           required value={form.nibuichiExtraLimit} onChange={event => change("nibuichiExtraLimit", event.target.value)} /></label>
         <p className={styles.small}>開催中に確定した的中１件につき各枠に１個。管理者の配布分と合わせて、各枠の追加上限まで受け取れます。</p>
-        <label>配布方式<select required value={form.distribution} onChange={event => change("distribution", event.target.value as Form["distribution"])}>
-          <option value="">選択してください</option><option value="admin">管理者が全体・個別に付与</option><option value="daily">開催日から日次で１個</option><option value="interval">指定した時間ごとに指定個数を追加</option><option value="schedule">回数分の配布日時を指定</option>
-        </select></label>
-        <p className={styles.small}>配布済み分は、途中参加者にも開催期間中に繰り越します。</p>
-        {form.distribution === "daily" && <label>日次切替時刻（日本時間の時、０〜23）<input type="number" min={0} max={23} required value={form.dailyHour} onChange={event => change("dailyHour", event.target.value)} /></label>}
-        {form.distribution === "interval" && <>
-          <div className={styles.fields}>
-            <label>追加間隔（時間）<input type="number" min={1} max={8784} step={1} required value={form.intervalHours} onChange={event => change("intervalHours", event.target.value)} /></label>
-            <label>１回の追加個数<input type="number" min={1} max={99} step={1} required value={form.intervalCount} onChange={event => change("intervalCount", event.target.value)} /></label>
-          </div>
-          <p className={styles.small}>開催開始時に最初の分を配布し、以後この間隔で追加します。通算の配布数はサイコロの使用上限までです。</p>
-        </>}
-        {form.distribution === "schedule" && <div className={styles.fields}>{form.releaseAt.slice(0, Math.min(99, Number(form.maxTurns) || 0)).map((value, index) => <label key={index}>{index + 1}個目の配布日時（日本時間）
-          <input type="datetime-local" required value={value} onChange={event => change("releaseAt", form.releaseAt.map((at, i) => i === index ? event.target.value : at))} /></label>)}</div>}
+        {editable && distributionFields}
         {Number(form.maxTurns) === 14 && <label className={styles.check}>
           <input type="checkbox" checked={form.workCalendar} onChange={event => change("workCalendar", event.target.checked)} />
           星務カレンダーを使う（火曜の歩数減・木曜と土曜の星手当）

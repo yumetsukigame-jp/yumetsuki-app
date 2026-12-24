@@ -53,6 +53,23 @@ export function validateQuestThumbnail(raw: unknown) {
   }
   return thumbnail;
 }
+export function validateQuestDistribution(raw: unknown, startsAt: number, endsAt: number, maxTurns: number): QuestRules["distribution"] {
+  const distribution = questObject(raw, ["mode", "releaseAt", "dailyStartHourJst", "intervalHours", "intervalCount"]);
+  if (!["schedule", "daily", "interval", "admin"].includes(distribution.mode as string)) throw new QuestInputError("配布方式を選んでください");
+  if (!Array.isArray(distribution.releaseAt) || distribution.releaseAt.length > maxTurns) throw new QuestInputError("配布日時は使用上限以内で指定してください");
+  const releaseAt = distribution.releaseAt.map(at => questInteger(at, "配布日時", startsAt, endsAt - 1)).sort((a, b) => a - b);
+  if (distribution.mode === "schedule" && !releaseAt.length) throw new QuestInputError("配布日時と個数を１件以上指定してください");
+  if (distribution.mode !== "schedule" && releaseAt.length) throw new QuestInputError("日時指定以外では配布日時を空にしてください");
+  if (distribution.mode !== "interval" && (distribution.intervalHours !== undefined || distribution.intervalCount !== undefined)) {
+    throw new QuestInputError("追加間隔と個数は時間間隔方式だけで指定してください");
+  }
+  const interval = distribution.mode === "interval" ? {
+    intervalHours: questInteger(distribution.intervalHours, "追加間隔（時間）", 1, 8784),
+    intervalCount: questInteger(distribution.intervalCount, "１回の追加個数", 1, 99),
+  } : {};
+  return { mode: distribution.mode as QuestRules["distribution"]["mode"], releaseAt,
+    dailyStartHourJst: questInteger(distribution.dailyStartHourJst, "日次切替時刻（日本時間）", 0, 23), ...interval };
+}
 export function validateQuestDraft(raw: unknown): QuestDraft {
   const d = questObject(raw, ["title", "description", "thumbnail", "startsAt", "endsAt", "publicFlags", "xAccountList", "accessCode", "rules"]);
   const startsAt = questInteger(d.startsAt, "開始日時", 0, 253402300799999);
@@ -81,19 +98,7 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
   const presentReward = r.presentReward === undefined ? undefined : validateQuestPresentReward(r.presentReward);
   if (presentReward && ((r.psaLimit !== undefined && r.psaLimit !== presentReward.winnerCount) ||
       (r.psaRanking !== undefined && r.psaRanking !== true))) throw new QuestInputError("新旧の報酬設定が一致しません");
-  const distribution = questObject(r.distribution, ["mode", "releaseAt", "dailyStartHourJst", "intervalHours", "intervalCount"]);
-  if (!["schedule", "daily", "interval", "admin"].includes(distribution.mode as string)) throw new QuestInputError("配布方式を選んでください");
-  if (!Array.isArray(distribution.releaseAt) || distribution.releaseAt.length > maxTurns) throw new QuestInputError("配布日時は使用上限以内で指定してください");
-  const releaseAt = distribution.releaseAt.map(at => questInteger(at, "配布日時", startsAt, endsAt - 1)).sort((a, b) => a - b);
-  if (distribution.mode === "schedule" && releaseAt.length !== maxTurns) throw new QuestInputError("日時指定方式は使用上限と同じ数の配布日時を指定してください（同時配布可）");
-  if (distribution.mode !== "schedule" && releaseAt.length) throw new QuestInputError("日時指定以外では配布日時を空にしてください");
-  if (distribution.mode !== "interval" && (distribution.intervalHours !== undefined || distribution.intervalCount !== undefined)) {
-    throw new QuestInputError("追加間隔と個数は時間間隔方式だけで指定してください");
-  }
-  const interval = distribution.mode === "interval" ? {
-    intervalHours: questInteger(distribution.intervalHours, "追加間隔（時間）", 1, 8784),
-    intervalCount: questInteger(distribution.intervalCount, "１回の追加個数", 1, 99),
-  } : {};
+  const distribution = validateQuestDistribution(r.distribution, startsAt, endsAt, maxTurns);
   const rescue = questObject(r.rescue, ["enabled", "adminEnabled", "eventSources", "fromTurn", "belowScore", "maxGrants", "simulationRate", "simulationTurn"]);
   if (typeof rescue.enabled !== "boolean" || typeof rescue.adminEnabled !== "boolean" ||
       !Array.isArray(rescue.eventSources) || rescue.eventSources.some(source => !["neraiuchi", "nibuichi"].includes(source)) ||
@@ -119,8 +124,7 @@ export function validateQuestDraft(raw: unknown): QuestDraft {
     upperMin: questInteger(r.upperMin, "上位の下限", 2, 10000),
     topMinProgress: questInteger(r.topMinProgress, "最上位の塔到達点", 59, 66),
     topMinLevel: questInteger(r.topMinLevel, "最上位のレベル", 1, QUEST_LEVEL_LIMIT),
-    distribution: { mode: distribution.mode as QuestRules["distribution"]["mode"], releaseAt,
-      dailyStartHourJst: questInteger(distribution.dailyStartHourJst, "日次切替時刻（日本時間）", 0, 23), ...interval },
+    distribution,
     rescue: {
       enabled: rescue.enabled, adminEnabled: rescue.adminEnabled,
       eventSources: rescue.eventSources as QuestRules["rescue"]["eventSources"],

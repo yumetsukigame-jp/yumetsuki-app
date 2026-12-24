@@ -79,6 +79,12 @@ export type QuestDraft = {
 export type QuestPublicRun = Omit<QuestDraft, "xAccountList" | "accessCode"> & {
   id: string; version: number; state: "draft" | "published" | "settling" | "archived" | "deleting";
   adminReleased?: number;
+  distributionTransition?: {
+    revision: number;
+    startsAt: number;
+    carried: number;
+    firstMode: QuestRules["distribution"]["mode"];
+  };
   extraReleased?: number;
   psaRemaining?: number;
   summary?: QuestSummary;

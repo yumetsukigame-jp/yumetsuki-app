@@ -1040,9 +1040,12 @@ async function main() {
       await page.getByLabel("サイコロの使用上限", { exact: true }).fill("99");
       assert.equal(await calendarToggle.count(), 0);
       await page.getByLabel("配布方式").selectOption("schedule");
-      assert.equal(await page.getByLabel(/個目の配布日時（日本時間）/).count(), 99);
-      await page.getByLabel("サイコロの使用上限", { exact: true }).fill("1");
-      assert.equal(await page.getByLabel(/個目の配布日時（日本時間）/).count(), 1);
+      assert.equal(await page.getByLabel("配布日時（日本時間）", { exact: true }).count(), 0);
+      await page.getByRole("button", { name: "配布日時を追加", exact: true }).click();
+      await page.getByLabel("配布個数", { exact: true }).fill("3");
+      assert.equal(await page.getByLabel("配布日時（日本時間）", { exact: true }).count(), 1);
+      await page.getByRole("button", { name: "この日時を削除", exact: true }).click();
+      assert.equal(await page.getByLabel("配布日時（日本時間）", { exact: true }).count(), 0);
       await page.getByLabel("サイコロの使用上限", { exact: true }).fill("14");
       assert.equal(await calendarToggle.isChecked(), true);
       await page.getByLabel("配布方式").selectOption("");

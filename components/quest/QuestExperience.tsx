@@ -8,7 +8,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { auth } from "@/firebase";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import { questCall, questError, questFlags, questGroups, questSlots, type QuestView } from "@/app/lib/quest";
-import { questBoard, questGoalDistance, questNextDiceRelease, questPercent, questResult, questTile, releasedQuestDice } from "@/functions/src/quest/engine";
+import { questBoard, questGoalDistance, questPercent, questResult, questTile } from "@/functions/src/quest/engine";
+import { questDiceBatches, questNextNormalRelease, questNormalReleased, questPublicDiceReceived } from "@/functions/src/quest/distribution";
 import { questDieSteps, questWorkday } from "@/functions/src/quest/workday";
 import { questDiceDialogue } from "@/functions/src/quest/dialogue";
 import { questTurnLimit } from "@/functions/src/quest/dice";
@@ -278,13 +279,14 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const extraDue = run && player && open ? Math.max(0, Math.min(
     (run.extraReleased ?? 0) - (player.extraBulkGranted ?? 0),
     (run.rules.extraTurns ?? 0) - (player.extraGranted ?? 0))) : 0;
-  const normalDue = run && player && open && run.rules.distribution.mode !== "admin"
-    ? Math.max(0, releasedQuestDice(run.rules, run.startsAt, run.endsAt, clock) - player.normalGranted)
+  const normalDue = run && player && open && (run.distributionTransition || run.rules.distribution.mode !== "admin")
+    ? Math.max(0, Math.min(run.rules.maxTurns - player.normalGranted,
+      questNormalReleased(run, clock) - questPublicDiceReceived(run, player)))
     : Math.max(0, (view?.dueDice ?? 0) - (view?.dueExtraDice ?? 0));
   const dueDice = normalDue + extraDue;
   const availableDice = player && run ? Math.max(0, Math.min(questTurnLimit(run.rules),
     player.normalGranted + (player.extraGranted ?? 0) + dueDice) - player.used) : 0;
-  const nextRelease = run ? questNextDiceRelease(run.rules, run.startsAt, run.endsAt, clock) : null;
+  const nextRelease = run ? questNextNormalRelease(run, clock) : null;
   const atFinish = !!player && questTile(player.tileId).kind === "finish";
   const normalRemaining = player && run ? Math.max(0, run.rules.maxTurns - player.normalGranted - normalDue) : 0;
   const waitingNormal = normalRemaining > 0 && (run?.rules.distribution.mode === "admin" || !!nextRelease);
@@ -405,9 +407,9 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       <details><summary>サイコロの配布と評価</summary>
         {!archiveId && distributionNotice}
         <p>通常サイコロ：各プレイ枠で独立して受け取り・消費します。{run.rules.distribution.mode === "admin" ? `開催者が配布します。１枠最大${run.rules.maxTurns}個。` : run.rules.distribution.mode === "daily"
-          ? `開始日分を含め、日本時間${run.rules.distribution.dailyStartHourJst}時の切り替えごとに１個。通算${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "interval"
-          ? `開始時に${run.rules.distribution.intervalCount ?? 1}個、以後${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に１個ずつ、合計${run.rules.maxTurns}個を配布します。`}</p>
-        {run.rules.distribution.mode === "schedule" && <ol>{run.rules.distribution.releaseAt.map((at, index) => <li key={index}>{formatJstDateTime(new Date(at))}</li>)}</ol>}
+          ? `日本時間${run.rules.distribution.dailyStartHourJst}時の切り替えごとに１個。通算${run.rules.maxTurns}個までです。` : run.rules.distribution.mode === "interval"
+          ? `${run.rules.distribution.intervalHours ?? 24}時間ごとに${run.rules.distribution.intervalCount ?? 1}個追加します。通算${run.rules.maxTurns}個までです。` : `以下の日時に指定した個数を配布します。`}</p>
+        {run.rules.distribution.mode === "schedule" && <ol>{questDiceBatches(run.rules.distribution.releaseAt).map(({ at, count }) => <li key={at}>{formatJstDateTime(new Date(at))} · {count}個</li>)}</ol>}
         <p>星ポイント{run.rules.levelPoints}ごとにレベルアップ。評価は、進んだマスとレベルで決まります。</p>
         <p>{quotaMode ? `プレイ枠ごとの評価点を基準に、アド以上が最低${run.rules.upperSeats ?? 0}枠、保証以下が最低${run.rules.lowerSeats ?? 0}枠となるよう不足分だけ補います。爆アドはアド以上に含みます。保証が不足した場合は低い点数から変更しますが、爆アドとアド以上の最低数は守ります。枠数不足時はアド以上を優先し、保証の最低数は小径より優先します。同点は固定順です。`
           : `「耐え」は${run.rules.middleMin}点、「アド」は${run.rules.upperMin}点から。`}「爆アド」には、星見の塔の{run.rules.topMinProgress - questTile("s4-00").progress}マス目とLv.{run.rules.topMinLevel}への到達が必要です。</p>
