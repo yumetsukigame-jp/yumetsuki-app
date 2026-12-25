@@ -4,6 +4,7 @@ import Image from "next/image";
 import { useId, useState, type ReactNode } from "react";
 import { questBoard, questTile } from "@/functions/src/quest/engine";
 import { isQuestPsaTile } from "@/functions/src/quest/psa";
+import type { questWorkday } from "@/functions/src/quest/workday";
 import type { QuestPlayer, QuestRules, QuestStep } from "@/functions/src/quest/types";
 import styles from "./quest.module.css";
 import { questSlots } from "@/app/lib/quest";
@@ -17,9 +18,10 @@ function edge(from: { x: number; y: number }, to: { x: number; y: number }) {
   const length = Math.hypot(dx, dy);
   return { x1: from.x, y1: from.y * 1.5, x2: to.x - dx / length * 6, y2: to.y * 1.5 - dy / length * 6 };
 }
-export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children, slotId = 1 }: {
+export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children, workday, slotId = 1 }: {
   player: QuestPlayer | null; version: QuestRules["boardVersion"]; frames?: QuestStep[]; psaAvailable?: boolean;
   slotId?: number;
+  workday?: ReturnType<typeof questWorkday>;
   tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
   overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
 }) {
@@ -97,6 +99,13 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
           <strong>✦ ＋{tileReward.points}</strong>{tileReward.label && <small>{tileReward.label}</small>}
         </div>;
       })()}
+      {workday && !overlay && <div className={styles.workday} data-festive={workday.festive}>
+        <div className={styles.mapDayHeading}>
+          <span className={styles.mapDayIcon} aria-hidden="true">{workday.weekday}</span>
+          <strong>{workday.title}</strong>
+        </div>
+        <small>{workday.effect || "効果なし"}</small>
+      </div>}
       {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} data-festive={overlay.festive} data-cutin={!!overlay.cutIn} role="status">
         {overlay.cutIn && <Image className={styles.cutInImage} src={overlay.cutIn} alt="" fill loading="eager" sizes="(max-width: 600px) 94vw, 520px" />}
         {overlay.kind === "dice" && <span className={styles.mapDie} aria-hidden="true">{(overlay.cutIn ? undefined : overlay.detail) ??

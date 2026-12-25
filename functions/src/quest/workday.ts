@@ -19,7 +19,7 @@ export function questWorkday(rules: QuestRules, turn: number) {
   const stepBonus = day === 5 ? 1 : 0;
   const effect = halve ? "出目の半分だけ進む（切り上げ）" : landingBonus ? "星マスの着地報酬 ＋１" :
     stepBonus ? "１歩ごとに星 ＋１" : "";
-  return { title: `第${turn <= 7 ? "１" : "２"}週・${questWeekdays[day]}曜`,
+  return { weekday: questWeekdays[day], title: `第${turn <= 7 ? "１" : "２"}週・${questWeekdays[day]}曜`,
     message: turn === 9 ? "今週の火曜は、いつもどおり歩けそうです。" : questWorkMessages[day],
     halve, landingBonus, stepBonus, effect, festive: day === 4 || day === 6 };
 }

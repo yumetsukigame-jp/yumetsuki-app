@@ -306,7 +306,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const forecast = journeyOpen && !busy && !pending ? view?.forecast : null;
   const counts = forecast?.groups;
   const likely = counts ? rankOrder.reduce((best, group) => counts[group] > counts[best] ? group : best) : null;
-  const workday = run && player ? questWorkday(run.rules, player.used + 1) : null;
+  const workday = open && run && player && !view?.reason && !player.result && !player.pending && !pending && !busy && !atFinish
+    ? questWorkday(run.rules, player.used + 1) : null;
   const quotaMode = !!(run?.rules.upperSeats || run?.rules.lowerSeats);
   const rankedPsa = !!run && questRewardRanked(run.rules);
   const reward = run ? run.rewardSnapshot ?? questPresentReward(run.rules) : null;
@@ -543,7 +544,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <span>星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}</span>
             </div>
           </section>}
-          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
+          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} workday={workday} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
               {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}
@@ -579,9 +580,6 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                     : `${run.rules.maxTurns}回の旅を完了 · 現在は${questGroups[grade!]}`}</p> : null)}
               {psaStatus}
             </div>
-              {canRoll && workday && <div className={styles.workday} data-festive={workday.festive}>
-                <strong>{workday.title}</strong>{workday.effect && <span>{workday.effect}</span>}
-              </div>}
               {!archiveId && (canRoll || pending?.action === "roll") && <div className={styles.diceControls}>
                 <div className={styles.diceResult} aria-live="polite">
                   <span className={`${styles.dice} ${busy && pending?.action === "roll" && confirmedDie === null ? styles.rolling : ""}`} aria-hidden="true">
