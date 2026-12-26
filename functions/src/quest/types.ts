@@ -69,7 +69,7 @@ export type QuestState = {
 };
 export type QuestResult = {
   tileId: string; level: number; score: number; naturalGroup: QuestGroup; group: QuestGroup;
-  used: number; souvenirs: string[]; rescueUsed: boolean;
+  used: number; souvenirs: string[]; rescueUsed: boolean; hopePromoted?: boolean;
 };
 export type QuestDraft = {
   title: string; description: string; thumbnail: string; startsAt: number; endsAt: number;
@@ -78,6 +78,7 @@ export type QuestDraft = {
 };
 export type QuestPublicRun = Omit<QuestDraft, "xAccountList" | "accessCode"> & {
   id: string; version: number; state: "draft" | "published" | "settling" | "archived" | "deleting";
+  hope?: { state: "queued" | "selecting" | "ready" | "open" | "closed"; candidateLimit: number; challengerLimit: number; startsAt?: number; endsAt: number; cutoff?: number | null };
   adminReleased?: number;
   distributionTransition?: {
     revision: number;
@@ -99,7 +100,11 @@ export type QuestPlayer = QuestState & {
   extraBulkGranted?: number;
   result: QuestResult | null; eligibleAt: number; eligibility: QuestFlag[];
 };
+export type QuestHopeEntry = {
+  slotId: QuestSlotId; score: number; playId: string; displayName: string; prepared?: boolean; die?: number;
+};
 export type QuestProgress = {
+  hopePromoted?: boolean;
   slotId?: QuestSlotId; sharedFragments?: number;
   id: string; displayName: string; tileId: string; level: number; used: number; score: number; rank?: number;
 };

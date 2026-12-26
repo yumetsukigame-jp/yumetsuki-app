@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 const { rules } = require("./quest-fixtures.cjs");
+let rollValue = 1;
 let data = new Map(), chain = Promise.resolve(), serial = 0, retry = false, committedWrites = 0;
 class Timestamp {
   constructor(seconds, nanoseconds = 0) { Object.assign(this, { seconds, nanoseconds }); }
@@ -25,12 +26,13 @@ class Snap {
   data() { return copy(this.value); }
 }
 class Query {
+  offset(count) { const copy = new Query(this.path, this.orders, this.maximum, this.after, this.filters); copy.skip = count; return copy; }
   constructor(path, orders = [], maximum = Infinity, after = [], filters = []) {
     Object.assign(this, { path, orders, maximum, after, filters }); this.id = path.split("/").at(-1);
     this.parent = path.includes("/") ? new Ref(path.split("/").slice(0, -1).join("/")) : null; }
   doc(id = `auto-${++serial}`) { return new Ref(`${this.path}/${id}`); }
   orderBy(key, direction = "asc") { return new Query(this.path, [...this.orders, [key, direction]], this.maximum, this.after, this.filters); }
-  limit(n) { return new Query(this.path, this.orders, n, this.after, this.filters); }
+  limit(n) { const copy = new Query(this.path, this.orders, n, this.after, this.filters); copy.skip = this.skip; return copy; }
   startAfter(...after) { return new Query(this.path, this.orders, this.maximum,
     after[0] instanceof Snap ? this.orders.map(([key]) => key === "__name__" ? after[0].id : after[0].get(key)) : after, this.filters); }
   where(key, op, value) { return new Query(this.path, this.orders, this.maximum, this.after, [...this.filters, [key, op, value]]); }
@@ -53,7 +55,7 @@ class Query {
           op === "<" ? a < b : op === "in" ? v.includes(a) : op === "array-contains" ? a?.includes(b) : false;
       }))
       .sort((a, b) => compare(a, this.orders.map(([key]) => value(b, key))))
-      .filter(s => !this.after.length || compare(s, this.after) > 0).slice(0, this.maximum);
+      .filter(s => !this.after.length || compare(s, this.after) > 0).slice(this.skip ?? 0, (this.skip ?? 0) + this.maximum);
     return { docs, size: docs.length, empty: !docs.length };
   }
 }
@@ -92,7 +94,7 @@ const builder = { runWith() { return this; }, https: { onCall: run => ({ run }) 
   pubsub: { schedule: () => ({ timeZone: () => ({ onRun: run => ({ run }) }) }) } };
 const original = Module._load;
 Module._load = function(name, ...args) {
-  if (name === "node:crypto") return { ...original.call(this, name, ...args), randomInt: () => 1 };
+  if (name === "node:crypto") return { ...original.call(this, name, ...args), randomInt: () => rollValue };
   if (name === "firebase-admin") return { apps: [{}], firestore: Object.assign(() => db, { Timestamp }) };
   if (name === "firebase-admin/firestore") return { getFirestore: () => db, Timestamp, FieldPath: { documentId: () => "__name__" },
     FieldValue: { delete: () => null } };
@@ -231,6 +233,90 @@ test("a first edit of a legacy automatic schedule counts past automatic claims e
   await act(1, "legacy-carry", "sync");
   assert.equal(data.get(playPath(1)).normalGranted, 3);
   assert.equal(data.get(playPath(1)).bulkGranted, 3);
+});
+test("Hope previews only eligible full accounts, cuts boundary ties, and promotes once before archive", async t => {
+  let now = 1800000000000;
+  t.mock.method(Date, "now", () => now);
+  t.after(() => { rollValue = 1; });
+  openFixture();
+  const root = data.get(runRef);
+  Object.assign(root, { endsAt: now + 1000, publicFlags: ["public", "x_account_match"], xAccountList: ["@a", "@b", "@c", "@d", "@e", "@e"] });
+  Object.assign(root.rules, { upperSeats: 0, lowerSeats: 5, rescue: { ...root.rules.rescue, enabled: false } });
+  for (const [uid, score] of [["a", 1], ["b", 2], ["c", 2], ["d", 2], ["e", 0]]) {
+    data.set(`users/${uid}`, { displayName: `Name ${uid}`, xAccount: `@${uid}` });
+    await call(quest, "joinQuest", { runId: "run" }, uid);
+    Object.assign(data.get(`${runRef}/players/${uid}/plays/1`), { score });
+  }
+  Object.assign(data.get(`${runRef}/players/e/plays/2`), { score: 70 });
+  const endsAt = now + 60000;
+  const schedule = { runId: "run", candidateLimit: 4, challengerLimit: 2, endsAt };
+  await assert.rejects(call(quest, "adminScheduleQuestHope", schedule, "a"), { code: "permission-denied" });
+  await call(quest, "adminScheduleQuestHope", schedule);
+  assert.equal(data.get(runRef).state, "published");
+  now += 1500;
+  for (let i = 0; i < 20 && data.get(runRef).hope.state !== "ready"; i++) {
+    await call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true });
+  }
+  assert.equal(data.get(runRef).hope.state, "ready");
+  assert.equal(data.get(runRef).state, "settling");
+  const preview = await call(quest, "adminListQuestHope", { runId: "run" });
+  assert.deepEqual(preview.items, [{ displayName: "Name a", slotId: 1, score: 1, die: null }]);
+  await assert.rejects(call(quest, "playQuestHope", { runId: "run", slotId: 1, action: "prepare" }, "a"), { code: "failed-precondition" });
+  await call(quest, "adminStartQuestHope", { runId: "run", endsAt });
+  await assert.rejects(call(quest, "playQuestHope", { runId: "run", slotId: 1, action: "prepare" }, "b"), { code: "permission-denied" });
+  assert.deepEqual((await call(quest, "getQuest", {}, "a")).hope, { slotId: 1, prepared: false, die: null });
+  await call(quest, "playQuestHope", { runId: "run", slotId: 1, action: "prepare" }, "a");
+  rollValue = 5;
+  const request = { runId: "run", slotId: 1, action: "roll" };
+  assert.equal((await call(quest, "playQuestHope", request, "a")).die, 5);
+  rollValue = 1;
+  assert.equal((await call(quest, "playQuestHope", request, "a")).die, 5);
+  const play = data.get(playPath(1));
+  assert.equal(play.result.group, "middle");
+  assert.equal(play.result.hopePromoted, true);
+  assert.equal(play.score, 1);
+  assert.equal(play.used, 0);
+  const rows = (await call(quest, "listQuestProgress", { runId: "run" }, "a")).items;
+  assert.equal(rows.find(row => row.displayName === "Name a 1枠目").rank, 5);
+  assert.equal(rows.find(row => row.displayName === "Name a 1枠目").hopePromoted, true);
+  assert.deepEqual(data.get(runRef).summary.groups, { lower: 4, middle: 1, upper: 1, top: 0 });
+  now = endsAt;
+  await call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true });
+  assert.equal(data.get(runRef).state, "archived");
+});
+test("scheduled Hope waits before opening, permits edits before the start, and archives at the deadline", async t => {
+  let now = 1800000000000;
+  t.mock.method(Date, "now", () => now);
+  openFixture();
+  const root = data.get(runRef);
+  const normalEnd = now + 1000, startsAt = now + 10000, endsAt = now + 20000;
+  Object.assign(root, { endsAt: normalEnd });
+  root.rules.rescue = { ...root.rules.rescue, enabled: false };
+  const request = { runId: "run", candidateLimit: 3, challengerLimit: 3, startsAt, endsAt };
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  await assert.rejects(call(quest, "adminScheduleQuestHope", { ...request, startsAt: normalEnd - 1 }), { code: "failed-precondition" });
+  await call(quest, "adminScheduleQuestHope", request);
+  assert.equal(data.get(runRef).endsAt, normalEnd);
+  assert.equal(data.get(runRef).state, "published");
+  const collect = () => call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true });
+  now = normalEnd;
+  for (let i = 0; i < 15 && data.get(runRef).hope.state !== "ready"; i++) await collect();
+  assert.equal(data.get(runRef).hope.state, "ready");
+  assert.equal(data.get(runRef).state, "settling");
+  await call(quest, "adminScheduleQuestHope", { ...request, candidateLimit: 2, challengerLimit: 2 });
+  assert.equal(data.get(runRef).hope.state, "selecting");
+  await collect();
+  assert.equal(data.get(runRef).hope.state, "ready");
+  assert.equal((await call(quest, "adminListQuestHope", { runId: "run" })).items.length, 1);
+  now = startsAt;
+  await assert.rejects(call(quest, "adminScheduleQuestHope", { ...request, startsAt: startsAt + 1000 }), { code: "failed-precondition" });
+  await collect();
+  assert.equal(data.get(runRef).hope.state, "open");
+  assert.equal(data.get(runRef).state, "settling");
+  now = endsAt;
+  await collect();
+  assert.equal(data.get(runRef).state, "archived");
+  assert.equal(data.get(runRef).hope.state, "closed");
 });
 test("16/14 requires explicit bonus dice, preserves normal entitlement and accepts bonus turn rankings", async () => {
   openFixture(); data.get(runRef).rules.extraTurns = 2;

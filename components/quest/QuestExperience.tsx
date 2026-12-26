@@ -324,6 +324,17 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const canCheckDistribution = open && !!player && !player.result && !player.pending && !pending && !view?.reason &&
     !atFinish && availableDice === 0 && !dueDice &&
     (extraRemaining > 0 || (run?.rules.distribution.mode === "admin" && normalRemaining > 0));
+  const hope = view?.hope;
+  const hopePending = !!run?.hope && run.state === "settling";
+  const hopeOpen = run?.hope?.state === "open" && clock < run.hope.endsAt;
+  const hopeOnSlot = hope?.slotId === selectedSlotId;
+  function playHope(action: "prepare" | "roll") {
+    if (!run || !hopeOnSlot) return;
+    void operation(async current => {
+      await questCall("playQuestHope", { runId: run.id, slotId: selectedSlotId, action });
+      if (current()) await reload();
+    });
+  }
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
   const progressGauge = run && player && <div className={styles.gradeProgress}>
     <div className={styles.meter} role="meter" aria-label="実績の星務達成率" aria-valuenow={questPercent(player.score, run.rules)} aria-valuemin={0} aria-valuemax={100}>
@@ -473,7 +484,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         <div className={gameMode ? styles.gameLayout : undefined} id={`${panelId}-play`} role={slotCount > 1 ? "tabpanel" : undefined} aria-labelledby={slotCount > 1 ? `${panelId}-slot-${selectedSlotId}` : undefined}>
           <details className={styles.gradeCard} aria-label="星務評価" open={!gameMode}>
             <summary>星務の詳細</summary>
-            <p>{player.result ? "最終グループ" : "現在の星務評価"}</p>
+            <p>{player.result ? hopePending ? "通常プレイ結果" : "最終グループ" : "現在の星務評価"}</p>
             <strong className={styles.gradeTitle}>{grade && questGroups[grade]}</strong>
             {!player.result && <small>最終評価は開催終了後に確定します。</small>}
             {evaluation?.naturalGroup === "lower" && grade === "middle" && player.rescueUsed && <p>月明かりの小径で「耐え」に昇格しました。</p>}
@@ -526,6 +537,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               {player.result && <div className={styles.notice}>
                 <p>到達マス {questPositionLabel(player.result.tileId, run.rules.boardVersion)} ／ Lv.{player.result.level} ／ 使用{player.result.used}回</p>
                 {player.result.rescueUsed && <p>月明かりの小径を利用しました。</p>}
+                {player.result.hopePromoted && <p>ニブイチの希望で「保証」から「耐え」に昇格しました。</p>}
                 <p>旅の記念：{player.souvenirs.map(value => value === "starflower" ? "星咲きの花" : `第${value.slice(-1)}舞台への到達`).join("、") || "書斎で受けた星務"}</p>
               </div>}
               <p>星渡りの抜け道：{player.shortcut === "tracking" ? `１・２が５回続くと開放（${player.originalRolls.length}／５回）`
@@ -535,7 +547,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         <div ref={playArea} className={styles.playArea}>
           {gameMode && <section className={`${styles.questOperation} ${styles.progressSummary}`} aria-label="現在の星務">
             <div className={styles.progressHeading}>
-              <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `${quotaMode ? "評価点の目安" : "現在"}：${questGroups[grade!]}`}</p>
+              <p className={styles.operationGrade}>{player.result ? `${hopePending ? "通常プレイ結果" : "最終グループ"}：${questGroups[grade!]}` : `${quotaMode ? "評価点の目安" : "現在"}：${questGroups[grade!]}`}</p>
               <strong>実績 {questPercent(player.score, run.rules)}%</strong>
             </div>
             {progressGauge}
@@ -544,18 +556,30 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <span>星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}</span>
             </div>
           </section>}
-          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} workday={workday} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
+          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} workday={workday} legacyRescue={run.rules.rescue.enabled} hopeFlowers={hopeOpen && hopeOnSlot && !!hope?.prepared && !hope.die} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
             {error && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
               {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}
             </div>
             {gameMode && scoreChange && <p className={styles.scoreChange}>{scoreChange}</p>}
+            {hope && !archiveId && (hopeOpen || hope.die) && <section className={styles.hopeCard} aria-label="ニブイチの希望">
+              <h3>ニブイチの希望</h3>
+              {hopeOnSlot ? hope.die ? <p role="status">
+                出目 {hope.die} · {hope.die >= 4 ? "おめでとう！「保証」から「耐え」に昇格しました！" : "今回は「保証」で終了です。"}
+              </p> : <>
+                <p>締切 {formatJstDateTime(new Date(run.hope!.endsAt))} · 4〜6で「耐え」に昇格</p>
+                <button type="button" className={styles.primary} disabled={busy}
+                  onClick={() => playHope(hope.prepared ? "roll" : "prepare")}>
+                  {hope.prepared ? "最後のサイコロを振る" : "ニブイチの希望に挑む"}
+                </button>
+              </> : <p>{hope.slotId}枠目で{hope.die ? "挑戦結果を確認" : "挑戦"}できます。</p>}
+            </section>}
             <div className={styles.questOperation} aria-label="星務の操作">
               {pending && !busy && !archiveId && <div className={styles.notice}>
                 <p>前の操作の結果を確認できませんでした。</p>
                 <button type="button" disabled={busy || !!view?.reason} onClick={() => void act(pending.action, pending)}>前回の結果を確認</button>
               </div>}
-              {!gameMode && <p className={styles.operationGrade}>{player.result ? `最終グループ：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
+              {!gameMode && <p className={styles.operationGrade}>{player.result ? `${hopePending ? "通常プレイ結果" : "最終グループ"}：${questGroups[grade!]}` : `現在：${questGroups[grade!]}`}</p>}
               {!player.result && !settling && open && !completed && nextGrade && <div className={styles.operationGoal}>
                 {nextGrade !== "top" ? <strong>{questGroups[nextGrade]}まであと{nextScore}点</strong> : <>
                   <strong>{questGroups.top}へ：</strong>
@@ -570,7 +594,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 {!!player.nibuichiExtraDates?.length && `（ニブイチ的中分 ${player.nibuichiExtraDates.length}個）`}
                 {player.used > run.rules.maxTurns && ` ／ 追加${player.used - run.rules.maxTurns}回を使用`}
               </p>}
-              {!pending && (player.result ? <p className={styles.completion}>結果が確定しました。</p>
+              {!pending && (player.result ? <p className={styles.completion}>{hopePending ? "通常プレイは終了しました。" : "結果が確定しました。"}</p>
                 : settling ? <p className={styles.completion}>結果を集計中</p>
                 : clock < run.startsAt ? <p>開催開始前です。</p>
                 : !player.pending && completed ? <p className={styles.completion}>{questTile(player.tileId).kind === "finish"
@@ -613,7 +637,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           </QuestBoard>
         </div>
         </div>
-          <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
+          {run.rules.rescue.enabled && <details className={styles.panel} open={!gameMode}><summary>月明かりの小径</summary>
             <p>最終評価が「保証」の場合、「耐え」に引き上げます。{quotaMode && "保証の最低人数を補う場合は、そちらが優先されます。"}</p>
             {run.rules.rescue.enabled ? <>
               <p>この回の利用条件：{run.rules.rescue.fromTurn}回使用後、評価点{run.rules.rescue.belowScore}未満。救済権利を持つ枠が１開催に１回使えます。</p>
@@ -637,7 +661,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 <p className={styles.small}>開催期間中に結果が確定した企画が対象です。</p>
               </form>}
             </> : <p>この開催ではイベント勝利・管理者付与の救済はありません。花壇の救済出口と星渡りの抜け道は盤面のルールとして利用できます。</p>}
-          </details>
+          </details>}
       </>}
       {gameMode && !player && <>
         <QuestBoard key={run.id} player={null} version={run.rules.boardVersion}>

@@ -14,6 +14,7 @@ export type QuestView = {
   run: QuestPublicRun | null;
   player: QuestPlayer | null;
   reason?: string | null;
+  hope?: { slotId: number; prepared: boolean; die: number | null } | null;
   dueDice?: number;
   dueExtraDice?: number;
   serverNow: number;

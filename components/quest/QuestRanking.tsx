@@ -45,7 +45,7 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
   function row(player: QuestProgress, own = false) {
     const stage = kind === "progress" ? questStage(player.tileId) : undefined;
     const position = stage ? questPositionLabel(player.tileId, run.rules.boardVersion) : undefined;
-    const group = stage ? questNaturalGroup(player, run.rules) : undefined;
+    const group = stage ? player.hopePromoted ? "middle" : questNaturalGroup(player, run.rules) : undefined;
     return <li key={player.id} data-stage={stage} data-own={own} className={styles.rankEntry}>
       <strong className={styles.rankNumber} data-podium={(player.rank ?? 4) <= 3}>{player.rank}<small>位</small></strong>
       <div className={styles.rankIdentity}>
@@ -57,7 +57,7 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
       </div>
       <div className={styles.rankOutcome}>
         {kind === "fragments" ? <strong>{player.sharedFragments ?? player.score}<small>個</small></strong> : <>
-          {group && <strong className={styles.rankGrade} data-grade={group}>{questGroups[group]}</strong>}
+          {group && <strong className={styles.rankGrade} data-grade={group}>{player.hopePromoted ? "保証 → 耐えに昇格" : questGroups[group]}</strong>}
           <span>{player.score}点 · Lv.{player.level}</span>
           <small>使用{player.used}回</small>
         </>}

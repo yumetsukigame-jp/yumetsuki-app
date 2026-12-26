@@ -31,6 +31,7 @@ const recommendedNumbers: Record<Numeric, number> = {
   middleMin: 52, upperMin: 68, topMinProgress: 66, topMinLevel: 6,
 };
 type AdminRun = QuestPublicRun & { xAccountList: string[]; simulation: QuestSimulation[] | null; simulatedVersion: number | null };
+type HopeList = { items: { displayName: string; slotId: number; score: number; die: number | null }[]; nextCursor: string | null };
 type Listing = { items: AdminRun[]; nextCursor: string | null };
 type BulkRequest = { runId: string; grantId: string; count: number; reason: string; expectedTotal: number; kind?: "normal" | "extra" };
 type DeleteRequest = { runId: string; version: number; title: string; confirmed: true };
@@ -151,6 +152,7 @@ export default function QuestAdminPage() {
   const [bulk, setBulk] = useState({ kind: "normal" as "normal" | "extra", count: "1", reason: "通常サイコロの全体配布" });
   const [pendingBulk, setPendingBulk] = useState<BulkRequest | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DeleteRequest | null>(null);
+  const [hopeList, setHopeList] = useState<{ runId: string; data: HopeList } | null>(null);
   const [deleteTitle, setDeleteTitle] = useState("");
   const [menuAccess, setMenuAccess] = useState<QuestMenuAccess | null>(null);
   const [menuMode, setMenuMode] = useState<QuestMenuMode>("admin");
@@ -189,7 +191,7 @@ export default function QuestAdminPage() {
   }
   function pick(run: AdminRun) {
     setSelected(run); setForm(fromRun(run)); setConfirmed(false); setDirty(false); setError(""); setStatus("");
-    setDeleteTitle("");
+    setDeleteTitle(""); setHopeList(null);
     const pending = savedBulkRequest(run.id);
     setPendingBulk(pending);
     const kind = pending ? pending.kind ?? "normal" : run.rules.distribution.mode === "admin" ? "normal" : "extra";
@@ -618,14 +620,85 @@ export default function QuestAdminPage() {
       </form>
       </details>}
     </section>}
+    {selected && (selected.state === "published" || selected.hope) && <section className={`${styles.panel} ${styles.form}`}>
+      <h2>ニブイチの希望</h2>
+      {((!selected.hope && selected.state === "published") || (selected.hope &&
+        ["queued", "selecting", "ready"].includes(selected.hope.state) && Date.now() < (selected.hope.startsAt ?? selected.hope.endsAt))) &&
+        <form key={`${selected.id}:${selected.hope?.startsAt ?? ""}:${selected.hope?.endsAt ?? ""}:${selected.hope?.candidateLimit ?? ""}:${selected.hope?.challengerLimit ?? ""}`}
+          className={styles.form} onSubmit={event => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const start = String(fields.get("startsAt") ?? "");
+        void work(async () => {
+          await questCall("adminScheduleQuestHope", {
+            runId: selected.id, candidateLimit: numberValue(String(fields.get("candidateLimit") ?? ""), "下位候補者人数"),
+            challengerLimit: numberValue(String(fields.get("challengerLimit") ?? ""), "挑戦できる人数"),
+            ...(start ? { startsAt: parseJstDateTime(start).getTime() } : {}),
+            endsAt: parseJstDateTime(String(fields.get("endsAt") ?? "")).getTime(),
+          });
+          setHopeList(null);
+          await refreshSelected(selected.id); setStatus("実施予定を保存しました。通常集計後に対象者を確認できます。");
+        });
+      }}>
+        <p className={styles.small}>開始日時を指定すると、通常集計が終わり次第、予約時刻以降に自動で始まります。予約開始までは人数を変更できます。</p>
+        <label>対象候補者人数（順位下位から）<input name="candidateLimit" required type="number" min={1} max={100000} defaultValue={selected.hope?.candidateLimit} /></label>
+        <label>挑戦できる人数<input name="challengerLimit" required type="number" min={1} max={100000} defaultValue={selected.hope?.challengerLimit} /></label>
+        <label>予定の開始日時（日本時間・空欄なら手動で開始）
+          <input name="startsAt" type="datetime-local" defaultValue={selected.hope?.startsAt ? localJst(selected.hope.startsAt) : ""} /></label>
+        <label>予定の終了日時（日本時間）<input name="endsAt" required type="datetime-local"
+          defaultValue={selected.hope ? localJst(selected.hope.endsAt) : ""} /></label>
+        <button className={styles.primary} disabled={busy}>実施予定を保存</button>
+      </form>}
+      {selected.hope && <>
+        {selected.hope.startsAt !== undefined && <p>開始予定 {formatJstDateTime(new Date(selected.hope.startsAt))}</p>}
+        <p>候補 上限{selected.hope.candidateLimit}人 ／ 挑戦 上限{selected.hope.challengerLimit}人 ／ 締切 {formatJstDateTime(new Date(selected.hope.endsAt))}</p>
+        {["queued", "selecting"].includes(selected.hope.state) && <p>通常集計の完了を待っています。</p>}
+        {["ready", "open", "closed"].includes(selected.hope.state) && <>
+          <button type="button" disabled={busy} onClick={() => void work(async () => {
+            const data = await questCall<HopeList>("adminListQuestHope", { runId: selected.id });
+            setHopeList({ runId: selected.id, data });
+          })}>対象者を確認</button>
+          {hopeList?.runId === selected.id && <>
+            {hopeList.data.items.length ? <ul className={styles.ranking}>
+              {hopeList.data.items.map((entry, index) => <li key={index}>
+                <strong>{entry.displayName}</strong>
+                <span>{entry.slotId}枠目 · {entry.score}点{entry.die ? ` · 出目${entry.die}（${entry.die >= 4 ? "耐えに昇格" : "保証"}）` : ""}</span>
+              </li>)}
+            </ul> : <p>挑戦対象者はいません。</p>}
+            {hopeList.data.nextCursor && <button type="button" disabled={busy} onClick={() => void work(async () => {
+              const next = await questCall<HopeList>("adminListQuestHope", { runId: selected.id, cursor: hopeList.data.nextCursor });
+              setHopeList({ runId: selected.id, data: { ...next, items: [...hopeList.data.items, ...next.items] } });
+            })}>対象者の続きを見る</button>}
+          </>}
+        </>}
+        {selected.hope.state === "ready" && selected.hope.startsAt === undefined && <form className={styles.form} onSubmit={event => {
+          event.preventDefault();
+          const value = String(new FormData(event.currentTarget).get("endsAt") ?? "");
+          void work(async () => {
+            await questCall("adminStartQuestHope", { runId: selected.id, endsAt: parseJstDateTime(value).getTime() });
+            await refreshSelected(selected.id); setStatus("ニブイチの希望の挑戦受付を開始しました。");
+          });
+        }}>
+          <label>挑戦の終了日時（日本時間）<input name="endsAt" type="datetime-local" defaultValue={localJst(selected.hope.endsAt)} required /></label>
+          <button className={styles.primary} disabled={busy || hopeList?.runId !== selected.id || !hopeList.data.items.length}>ニブイチの希望を開始</button>
+        </form>}
+        {(selected.hope.state === "open" || selected.hope.state === "ready") && <button type="button" disabled={busy} onClick={() => {
+          if (!window.confirm("挑戦受付を終了し、アーカイブへ移しますか？")) return;
+          void work(async () => {
+            await questCall("adminCloseQuestHope", { runId: selected.id });
+            await refreshSelected(selected.id); setStatus("挑戦受付を終了し、アーカイブへ移しました。");
+          });
+        }}>{selected.hope.state === "open" ? "挑戦受付を終了" : "実施せずアーカイブ"}</button>}
+      </>}
+    </section>}
     {selected && ["published", "settling", "archived"].includes(selected.state) && <section className={styles.panel}>
       <h2>終了・集計・アーカイブ</h2>
-      {selected.state !== "archived" && <><p className={styles.small}>進行・配布を停止して結果を集計します。終了後は再開できません。</p>
+      {selected.state !== "archived" && !["ready", "open"].includes(selected.hope?.state ?? "") && <><p className={styles.small}>進行・配布を停止して結果を集計します。終了後は再開できません。</p>
       <button disabled={busy} onClick={() => {
         if (selected.state === "published" && !window.confirm("この開催の進行・付与を停止して結果の集計を始めます。開催期間中でも再開できません。よろしいですか？")) return;
         void work(async () => {
-          const result = await questCall<{ complete: boolean }>("adminFinalizeQuest", { runId: selected.id, confirmed: true });
-          await refreshSelected(selected.id); setStatus(result.complete ? "全員の結果を確定し、アーカイブへ移しました。" : "100人分を確定しました。もう一度押すと次のページから再開します。");
+          const result = await questCall<{ complete: boolean; waitingForHope?: boolean }>("adminFinalizeQuest", { runId: selected.id, confirmed: true });
+          await refreshSelected(selected.id); setStatus(result.complete ? "全員の結果を確定し、アーカイブへ移しました。" : result.waitingForHope ? "ニブイチの希望の対象者を確認できます。" : "集計を進めました。");
         });
       }}>{selected.state === "settling" ? "集計を続きから再開" : "進行を停止して結果を集計"}</button></>}
       {selected.summary && <p>参加アカウント {selected.summary.accounts ?? selected.summary.total}人 ／ 全プレイ {selected.summary.plays ?? selected.summary.total}枠 ／ {selected.rules.maxTurns}回{(selected.rules.extraTurns ?? 0) > 0 ? "以上" : ""}使用 {selected.summary.completed}枠。結果は枠ごとに利用者アーカイブで確認できます。</p>}

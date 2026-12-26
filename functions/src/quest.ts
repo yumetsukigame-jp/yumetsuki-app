@@ -15,7 +15,7 @@ import { questPresentReward, questRewardRanked } from "./quest/rewards";
 import { QUEST_MENU_MODES, questMenuMode } from "./quest/menu";
 import { matchingQuestSlots, prepareQuestSlots, questSlotId, slotView, validFragments } from "./quest/slots";
 import type { QuestAccount } from "./quest/slots";
-import type { QuestAction, QuestDraft, QuestPlayer, QuestProgress, QuestPublicRun, QuestSummary, QuestPresentReward } from "./quest/types";
+import type { QuestAction, QuestDraft, QuestPlayer, QuestProgress, QuestHopeEntry, QuestPublicRun, QuestSummary, QuestPresentReward } from "./quest/types";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore(), runs = db.collection("questRuns"), current = db.doc("questConfig/current");
@@ -32,6 +32,7 @@ type Run = Omit<QuestDraft, "accessCode"> & {
   extraReleased?: number;
   psaReservedCount?: number;
   selection?: { phase: SettlementPhase; count: number; totals?: { upper: number; lower: number }; cursor?: { value: number; id: string } };
+  hope?: QuestPublicRun["hope"];
   closedAt?: number; cursor?: string; summary?: QuestSummary;
   rewardSnapshot?: QuestPresentReward;
   presentRewardSelected?: number;
@@ -75,6 +76,7 @@ function publicRun(snapshot: Snap): QuestPublicRun {
     startsAt: run.startsAt, endsAt: run.endsAt, publicFlags: run.publicFlags, rules: run.rules,
     version: run.version, state: run.state, adminReleased: run.adminReleased ?? 0,
     extraReleased: run.extraReleased ?? 0,
+    ...(run.hope ? { hope: run.hope } : {}),
     ...(run.distributionTransition ? { distributionTransition: run.distributionTransition } : {}),
     psaRemaining: Math.max(0, (run.rules.psaLimit ?? 0) - (run.psaReservedCount ?? 0)),
     ...(run.rewardSnapshot ? { rewardSnapshot: run.rewardSnapshot } : {}),
@@ -240,6 +242,10 @@ export const getQuest = callable(async (raw, context) => {
       return slotView(prepared.account, prepared.plays, slotId, eligibility.allowedSlots);
     });
   }
+  const hopeEntry = actor && player?.exists && run.hope && ["open", "closed"].includes(run.hope.state)
+    ? (await ref.collection("hopeEntries").doc(actor).get()).data() as QuestHopeEntry | undefined : undefined;
+  const hope = hopeEntry && (run.hope?.cutoff === null || hopeEntry.score < (run.hope?.cutoff ?? 0))
+    ? { slotId: hopeEntry.slotId, prepared: hopeEntry.prepared ?? false, die: hopeEntry.die ?? null } : null;
   const p = view.player;
   const due = p ? normalReleases(run, p, Date.now()).length : 0;
   const dueExtra = p ? extraReleases(run, p, Date.now()).length : 0;
@@ -248,7 +254,7 @@ export const getQuest = callable(async (raw, context) => {
     ? forecastQuest(p, run.rules, Math.min(run.rules.maxTurns, Math.max(p.normalGranted, scheduledTotal)) +
       (p.extraGranted ?? 0) + dueExtra)
     : null;
-  return { run: publicRun(snapshot), ...view, reason, forecast,
+  return { run: publicRun(snapshot), ...view, hope, reason, forecast,
     dueDice: p && run.state === "published" && Date.now() < run.endsAt && d.archive !== true
       ? due + dueExtra : 0,
     dueExtraDice: p && run.state === "published" && Date.now() < run.endsAt && d.archive !== true
@@ -524,6 +530,7 @@ export const listQuestProgress = callable(async (raw, context) => {
     return { id: d.kind === "fragments" && field === "psaFragments" ? snapshot.get("publicId") : snapshot.id,
       displayName: value.displayName, tileId: value.tileId, ...(value.slotId ? { slotId: value.slotId } : {}),
       ...(d.kind === "fragments" ? { sharedFragments: snapshot.get("sharedFragments") ?? snapshot.get("psaFragments") ?? 0 } : {}),
+      ...(value.hopePromoted ? { hopePromoted: true } : {}),
       level: value.level, used: value.used, score: snapshot.get(field), rank: higher.data().count + 1 };
   }
   const ownPlay = player.exists && d.kind !== "fragments" ? await player.ref.collection("plays").doc(String(slotId)).get() : null;
@@ -785,6 +792,126 @@ async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReferen
   return true;
 }
 
+export const adminScheduleQuestHope = callable(async (raw, context) => {
+  await administrator(context);
+  const d = questObject(raw, ["runId", "candidateLimit", "challengerLimit", "startsAt", "endsAt"]);
+  const candidateLimit = questInteger(d.candidateLimit, "下位の候補者人数", 1, 100000);
+  const challengerLimit = questInteger(d.challengerLimit, "挑戦できる人数", 1, candidateLimit);
+  const startsAt = d.startsAt === undefined ? undefined : questInteger(d.startsAt, "挑戦開始日時", 1, 253402300799999);
+  const endsAt = questInteger(d.endsAt, "挑戦終了日時", 1, 253402300799999);
+  const ref = runs.doc(id(d.runId));
+  return db.runTransaction(async tx => {
+    const [snapshot, pointer] = await Promise.all([tx.get(ref), tx.get(current)]);
+    const run = getRun(snapshot), hope = run.hope, now = Date.now();
+    if (pointer.get("runId") !== ref.id || (run.state !== "published" && run.state !== "settling")) {
+      fail("現在の開催を選んでください");
+    }
+    if (!hope && (run.state !== "published" || run.slotsPrepared)) fail("通常集計が始まる前に予約してください");
+    if (hope && (!["queued", "selecting", "ready"].includes(hope.state) || now >= (hope.startsAt ?? hope.endsAt))) {
+      fail("予約した開始時刻の前まで変更できます");
+    }
+    if (run.rules.rescue.enabled) fail("従来の救済がオフの開催で利用できます");
+    if (startsAt !== undefined && (startsAt < run.endsAt || startsAt <= now)) {
+      fail("挑戦開始日時は通常プレイ終了日時以降の未来に指定してください");
+    }
+    if (endsAt <= Math.max(run.endsAt, now, startsAt ?? 0)) fail("挑戦終了日時は開始後に指定してください");
+    tx.update(ref, { hope: {
+      state: hope?.state === "ready" ? "selecting" : hope?.state ?? "queued",
+      candidateLimit, challengerLimit, ...(startsAt === undefined ? {} : { startsAt }), endsAt,
+    } });
+    return { scheduled: true };
+  });
+});
+
+export const adminStartQuestHope = callable(async (raw, context) => {
+  await administrator(context);
+  const d = questObject(raw, ["runId", "endsAt"]);
+  const endsAt = questInteger(d.endsAt, "挑戦終了日時", 1, 253402300799999);
+  const ref = runs.doc(id(d.runId));
+  return db.runTransaction(async tx => {
+    const run = getRun(await tx.get(ref));
+    const hope = run.hope;
+    if (run.state !== "settling" || hope?.state !== "ready" || Date.now() >= hope.endsAt) {
+      return fail("通常集計が完了し、開始待ちの開催を選んでください");
+    }
+    if (hope.startsAt !== undefined) fail("日時を予約した開催は開始時刻になると自動で始まります");
+    if (endsAt <= Date.now()) fail("挑戦の終了日時は現在より後に指定してください");
+    tx.update(ref, { hope: { ...hope, state: "open", endsAt } });
+    return { started: true };
+  });
+});
+
+export const adminListQuestHope = callable(async (raw, context) => {
+  await administrator(context);
+  const d = questObject(raw, ["runId", "cursor"]);
+  const ref = runs.doc(id(d.runId)), run = getRun(await ref.get());
+  if (!run.hope || !["ready", "open", "closed"].includes(run.hope.state)) return fail("通常集計の完了後に対象者を確認できます");
+  const entries = ref.collection("hopeEntries");
+  let query = (run.hope.cutoff === null ? entries : entries.where("score", "<", run.hope.cutoff ?? 0))
+    .orderBy("score").orderBy(FieldPath.documentId()).limit(26);
+  if (d.cursor !== undefined) {
+    const cursor = await entries.doc(id(d.cursor)).get();
+    if (!cursor.exists) fail("一覧を更新してください");
+    query = query.startAfter(cursor);
+  }
+  const page = await query.get();
+  return { items: page.docs.slice(0, 25).map(doc => {
+    const entry = doc.data() as QuestHopeEntry;
+    return { displayName: entry.displayName, slotId: entry.slotId, score: entry.score, die: entry.die ?? null };
+  }), nextCursor: page.size > 25 ? page.docs[24].id : null };
+});
+
+export const adminCloseQuestHope = callable(async (raw, context) => {
+  await administrator(context);
+  const d = questObject(raw, ["runId"]);
+  const ref = runs.doc(id(d.runId));
+  return db.runTransaction(async tx => {
+    const run = getRun(await tx.get(ref));
+    if (run.state !== "settling" || !run.hope || !["ready", "open"].includes(run.hope.state)) return fail("開始待ちまたは挑戦受付中の開催を選んでください");
+    tx.update(ref, { state: "archived", hope: { ...run.hope, state: "closed" } });
+    return { complete: true };
+  });
+});
+
+export const playQuestHope = callable(async (raw, context) => {
+  const actor = uid(context), d = questObject(raw, ["runId", "slotId", "action"]), slotId = questSlotId(d.slotId);
+  if (d.action !== "prepare" && d.action !== "roll") fail("挑戦操作が不正です", "invalid-argument");
+  const die = randomInt(1, 7);
+  const ref = runs.doc(id(d.runId)), entryRef = ref.collection("hopeEntries").doc(actor);
+  const accountRef = ref.collection("players").doc(actor), playRef = accountRef.collection("plays").doc(String(slotId));
+  return db.runTransaction(async tx => {
+    const [snapshot, entryDoc, playDoc] = await Promise.all([tx.get(ref), tx.get(entryRef), tx.get(playRef)]);
+    const run = getRun(snapshot), hope = run.hope, entry = entryDoc.data() as QuestHopeEntry | undefined;
+    if (!hope || !entry || entry.slotId !== slotId || (hope.cutoff !== null && !(entry.score < (hope.cutoff ?? 0)))) {
+      return fail("このプレイ枠は挑戦対象外です", "permission-denied");
+    }
+    if (entry.die) return { prepared: true, die: entry.die };
+    if (run.state !== "settling" || hope.state !== "open" || Date.now() >= hope.endsAt) fail("挑戦受付は終了しました");
+    if (d.action === "prepare") {
+      if (!entry.prepared) tx.update(entryRef, { prepared: true });
+      return { prepared: true, die: null };
+    }
+    if (!entry.prepared) fail("先にニブイチの希望に挑んでください");
+    const play = playDoc.data() as QuestPlayer | undefined;
+    if (!play?.result || play.result.group !== "lower" || !run.summary) return fail("挑戦できる結果を確認できません");
+    tx.update(entryRef, { die, resolvedAt: Date.now() });
+    if (die >= 4) {
+      const result = { ...play.result, group: "middle", hopePromoted: true };
+      tx.update(playRef, { result });
+      if (slotId === 1) tx.update(accountRef, { result });
+      tx.update(ref.collection("settlementPlays").doc(entry.playId), { result });
+      tx.update(ref.collection("progress").doc(entry.playId), { hopePromoted: true });
+      const summary = structuredClone(run.summary);
+      summary.groups.lower--; summary.groups.middle++;
+      if (play.used >= run.rules.maxTurns) {
+        summary.completedGroups.lower--; summary.completedGroups.middle++;
+      }
+      tx.update(ref, { summary });
+    }
+    return { prepared: true, die };
+  });
+});
+
 async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly: boolean) {
   return db.runTransaction(async tx => {
     const snapshot = await tx.get(ref);
@@ -794,6 +921,30 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
     if (run.state === "archived") return { complete: true, summary: run.summary };
     if (run.state !== "published" && run.state !== "settling") fail("公開済み開催を指定してください");
     if (!allowEarly && Date.now() < run.endsAt) fail("まだ開催中です");
+    if (run.hope?.state === "open" || run.hope?.state === "ready") {
+      if (Date.now() >= run.hope.endsAt) {
+        tx.update(ref, { state: "archived", hope: { ...run.hope, state: "closed" } });
+        return { complete: true, summary: run.summary };
+      }
+      if (run.hope.state === "ready" && run.hope.startsAt !== undefined && Date.now() >= run.hope.startsAt) {
+        tx.update(ref, { hope: { ...run.hope, state: "open" } });
+      }
+      return { complete: false, waitingForHope: true };
+    }
+    if (run.hope?.state === "selecting") {
+      const eligible = await tx.get(ref.collection("hopeEntries").orderBy("score").offset(run.hope.challengerLimit).limit(1));
+      const cutoff = eligible.docs[0]?.get("score") ?? null;
+      if (Date.now() >= run.hope.endsAt) {
+        tx.update(ref, { state: "archived", hope: { ...run.hope, state: "closed", cutoff } });
+        return { complete: true, summary: run.summary };
+      }
+      const ready = run.hope.startsAt === undefined || Date.now() < run.hope.startsAt;
+      tx.update(ref, { hope: { ...run.hope, state: ready ? "ready" : "open", cutoff } });
+      return { complete: false, waitingForHope: true };
+    } else if (run.hope?.state === "queued" && Date.now() < run.endsAt) {
+      fail("ニブイチの希望を予定している開催は、通常プレイの終了後に集計します");
+    }
+
     if (!run.slotsPrepared) {
       let query = ref.collection("players").orderBy(FieldPath.documentId()).limit(25);
       if (run.preparationCursor) query = query.startAfter(run.preparationCursor);
@@ -839,12 +990,20 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
       issued: 0, pending: 0, shortage: Math.max(0, reward.winnerCount - (run.presentRewardSelected ?? 0)) };
     for (const snapshot of page.docs) {
       let result = snapshot.get("result");
+      let highest: QuestHopeEntry | undefined;
+      let allLower = true;
       summary.accounts = (summary.accounts ?? 0) + 1;
       for (const playDoc of playPages.get(snapshot.id)!.docs) {
         const player = playDoc.data() as QuestPlayer;
         const playResult = questResult(player, run.rules);
         if ((run.rules.upperSeats || run.rules.lowerSeats) && playResult.naturalGroup !== "top") {
           playResult.group = (settlement.get(player.publicPlayId!)?.get("quotaGroup") as "upper" | "lower" | undefined) ?? playResult.group;
+        }
+        if (run.hope?.state === "queued") {
+          allLower &&= playResult.group === "lower";
+          if (player.slotId && player.publicPlayId && (!highest || playResult.score > highest.score)) {
+            highest = { slotId: player.slotId, score: playResult.score, playId: player.publicPlayId, displayName: player.displayName };
+          }
         }
         if (player.slotId === 1) result = playResult;
         summary.total++; summary.plays = (summary.plays ?? 0) + 1; summary.groups[playResult.group]++;
@@ -853,6 +1012,7 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
         tx.update(playDoc.ref, { result: playResult });
         tx.update(ref.collection("settlementPlays").doc(player.publicPlayId!), { result: playResult });
       }
+      if (allLower && highest) tx.create(ref.collection("hopeEntries").doc(snapshot.id), highest);
       const grant = grants.get(snapshot.id);
       if (grant) {
         grant.grant?.();
@@ -866,8 +1026,11 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
         if (summary.presentRewards) summary.presentRewards[grant.pending ? "pending" : "issued"]++;
       } else tx.update(snapshot.ref, { result });
     }
-    const complete = page.size < 25;
-    tx.update(ref, { state: complete ? "archived" : "settling", closedAt: run.closedAt ?? Date.now(),
+    const baseComplete = page.size < 25;
+    const startHope = baseComplete && run.hope?.state === "queued";
+    const complete = baseComplete && !startHope;
+    tx.update(ref, { state: complete ? "archived" : "settling",
+      ...(startHope ? { hope: { ...run.hope, state: "selecting" } } : {}), closedAt: run.closedAt ?? Date.now(),
       cursor: page.docs[page.size - 1]?.id ?? run.cursor ?? "", summary, rewardSnapshot: reward });
     return { complete, summary };
   });
@@ -914,7 +1077,11 @@ export const finalizeEndedQuest = functions.region("us-east1").runWith({ timeout
     for (const snapshot of pending.docs) {
       if (snapshot.get("state") === "settling" || Date.now() >= snapshot.get("endsAt")) {
         let complete = false;
-        while (!complete && Date.now() < deadline) complete = (await finalizePage(snapshot.ref, false)).complete;
+        while (!complete && Date.now() < deadline) {
+          const result = await finalizePage(snapshot.ref, false);
+          if (result.waitingForHope) break;
+          complete = result.complete;
+        }
       }
     }
     const removing = await deletions.where("state", "==", "deleting").limit(3).get();

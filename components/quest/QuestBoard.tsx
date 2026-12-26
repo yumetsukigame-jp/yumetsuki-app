@@ -18,9 +18,11 @@ function edge(from: { x: number; y: number }, to: { x: number; y: number }) {
   const length = Math.hypot(dx, dy);
   return { x1: from.x, y1: from.y * 1.5, x2: to.x - dx / length * 6, y2: to.y * 1.5 - dy / length * 6 };
 }
-export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children, workday, slotId = 1 }: {
+export default function QuestBoard({ player, version, frames, overlay, tileReward, psaAvailable, children, workday, hopeFlowers, legacyRescue, slotId = 1 }: {
   player: QuestPlayer | null; version: QuestRules["boardVersion"]; frames?: QuestStep[]; psaAvailable?: boolean;
   slotId?: number;
+  hopeFlowers?: boolean;
+  legacyRescue?: boolean;
   workday?: ReturnType<typeof questWorkday>;
   tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
   overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
@@ -87,7 +89,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
             <span>{tile.kind === "fork" ? "分岐" : tile.kind === "finish" ? "奥" : tile.kind === "loop-exit" ? "出口" : "扉"}</span>}
         </button>;
       })}
-      {stage.id === 3 && <span className={`${styles.rescueMarker} ${player?.rescueUsed ? styles.rescueOpen : ""}`}>☽ 月明かりの小径{player?.rescueUsed ? " 開通済み" : ""}</span>}
+      {stage.id === 3 && (legacyRescue || player?.rescueUsed) && <span className={`${styles.rescueMarker} ${player?.rescueUsed ? styles.rescueOpen : ""}`}>☽ 月明かりの小径{player?.rescueUsed ? " 開通済み" : ""}</span>}
       {player?.pending?.kind === "shortcut" && stage.id === 1 && <Image className={styles.shortcutArt}
         src="/quest/tile-shortcut.png" alt="星渡りの抜け道が開きました" width={100} height={100} />}
       {pawn && <Image className={styles.pawn} data-moving={frame?.kind === "walk"} style={{ left: `${pawn.x}%`, top: `${pawn.y}%` }}
@@ -99,6 +101,9 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
           <strong>✦ ＋{tileReward.points}</strong>{tileReward.label && <small>{tileReward.label}</small>}
         </div>;
       })()}
+      {hopeFlowers && stage.tiles.filter((_, index) => index % 4 === 0).map(tile =>
+        <Image key={tile.id} className={styles.hopeFlower} src="/quest/tile-starflower.png" width={100} height={100} alt=""
+          style={{ left: `${tile.x}%`, top: `${tile.y}%` }} />)}
       {workday && !overlay && <div className={styles.workday} data-festive={workday.festive}>
         <div className={styles.mapDayHeading}>
           <span className={styles.mapDayIcon} aria-hidden="true">{workday.weekday}</span>
