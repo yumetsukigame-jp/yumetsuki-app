@@ -25,7 +25,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
   legacyRescue?: boolean;
   workday?: ReturnType<typeof questWorkday>;
   tileReward?: { tileId: string; index: number; points: number; label?: string } | null;
-  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string } | null; children?: ReactNode;
+  overlay?: { title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string; hopePhase?: "rolling" | "suspense" | "result" } | null; children?: ReactNode;
 }) {
   const board = questBoard(version);
   const frame = frames?.at(-1);
@@ -111,7 +111,7 @@ export default function QuestBoard({ player, version, frames, overlay, tileRewar
         </div>
         <small>{workday.effect || "効果なし"}</small>
       </div>}
-      {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} data-festive={overlay.festive} data-cutin={!!overlay.cutIn} role="status">
+      {overlay && <div key={overlay.kind + overlay.title} className={styles.mapOverlay} data-overlay={overlay.kind} data-hope-phase={overlay.hopePhase} data-festive={overlay.festive} data-cutin={!!overlay.cutIn} role="status">
         {overlay.cutIn && <Image className={styles.cutInImage} src={overlay.cutIn} alt="" fill loading="eager" sizes="(max-width: 600px) 94vw, 520px" />}
         {overlay.kind === "dice" && <span className={styles.mapDie} aria-hidden="true">{(overlay.cutIn ? undefined : overlay.detail) ??
           <span className={styles.dieCube}>{["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"].map(face => <span key={face}>{face}</span>)}</span>}

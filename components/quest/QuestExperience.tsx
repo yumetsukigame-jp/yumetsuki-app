@@ -60,7 +60,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   const [clock, setClock] = useState(0);
   const [frames, setFrames] = useState<QuestStep[]>([]);
   const [tileReward, setTileReward] = useState<{ tileId: string; index: number; points: number; label?: string } | null>(null);
-  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string } | null>(null);
+  const [overlay, setOverlay] = useState<{ title: string; kind: "dice" | "stage" | "reward"; detail?: string; speech?: string; festive?: boolean; cutIn?: string; hopePhase?: "rolling" | "suspense" | "result" } | null>(null);
   const [scoreChange, setScoreChange] = useState("");
   const [boardFocus, setBoardFocus] = useState(0);
   const playArea = useRef<HTMLDivElement>(null);
@@ -331,8 +331,31 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
   function playHope(action: "prepare" | "roll") {
     if (!run || !hopeOnSlot) return;
     void operation(async current => {
-      await questCall("playQuestHope", { runId: run.id, slotId: selectedSlotId, action });
-      if (current()) await reload();
+      const animate = action === "roll" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (animate) {
+        const map = playArea.current?.querySelector("[data-quest-map]");
+        if (map) window.scrollBy({ top: map.getBoundingClientRect().bottom - innerHeight + 12, behavior: "instant" });
+        setOverlay({ kind: "dice", title: "最後の一振り…", hopePhase: "rolling" });
+      }
+      try {
+        const [result] = await Promise.all([
+          questCall<{ prepared: boolean; die: number | null }>("playQuestHope", { runId: run.id, slotId: selectedSlotId, action }),
+          animate ? wait(1250) : Promise.resolve(),
+        ]);
+        if (!current()) return;
+        if (animate && result.die !== null) {
+          setOverlay({ kind: "dice", title: "運命の出目は…", detail: "✧", hopePhase: "suspense" });
+          await wait(700);
+          if (!current()) return;
+          setOverlay({ kind: "dice", title: `出目 ${result.die}`, detail: ["⚀", "⚁", "⚂", "⚃", "⚄", "⚅"][result.die - 1],
+            speech: result.die >= 4 ? "耐えに昇格！" : "今回は保証", festive: result.die >= 4, hopePhase: "result" });
+          await wait(1000);
+          if (!current()) return;
+        }
+        await reload();
+      } finally {
+        if (animate && current()) setOverlay(null);
+      }
     });
   }
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);

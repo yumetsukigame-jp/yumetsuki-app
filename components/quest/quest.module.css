@@ -307,3 +307,15 @@
 .hopeFlower { position: absolute; z-index: 2; width: 12%; height: auto; transform: translate(-50%, -65%); pointer-events: none; filter: drop-shadow(0 0 8px #ffe5f5); animation: hope-bloom .5s ease-out both; }
 @keyframes hope-bloom { from { opacity: 0; scale: .3; } to { opacity: 1; scale: 1; } }
 @media (prefers-reduced-motion: reduce) { .hopeFlower { animation: none; } }
+
+.mapOverlay[data-hope-phase] {
+  inset: 20% 0 auto; padding: 18px 8px; gap: 8px;
+  background: linear-gradient(90deg, #21172ce0, #31203bf8, #21172ce0);
+  border-color: #f1c6df9e; color: #fff0f8;
+}
+.mapOverlay[data-hope-phase="suspense"] .mapDie {
+  background: #332342; border-color: #f1c6df; color: #fff0d2; box-shadow: 0 0 22px #e49eccb0;
+}
+.mapOverlay[data-hope-phase="result"][data-festive="true"] {
+  border-color: #ffe3a0; box-shadow: 0 0 26px #ffe3a0a0;
+}
