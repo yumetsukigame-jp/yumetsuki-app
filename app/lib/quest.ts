@@ -2,7 +2,7 @@
 
 import { httpsCallable } from "firebase/functions";
 import { functions } from "@/firebase";
-import type { QuestPlayer, QuestProgress, QuestPublicRun, QuestSlotSummary } from "@/functions/src/quest/types";
+import type { QuestCategoryPrize, QuestPlayer, QuestProgress, QuestPublicRun, QuestSlotSummary } from "@/functions/src/quest/types";
 
 export const questSlots = [
   { id: 1, color: "青", file: "pawn-slot-1-blue.webp" },
@@ -15,6 +15,7 @@ export type QuestView = {
   player: QuestPlayer | null;
   reason?: string | null;
   hope?: { slotId: number; prepared: boolean; die: number | null } | null;
+  categoryPrize?: { prize: QuestCategoryPrize; choice: QuestCategoryPrize["kind"] | null } | null;
   dueDice?: number;
   dueExtraDice?: number;
   serverNow: number;

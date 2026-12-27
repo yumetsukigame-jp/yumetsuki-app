@@ -16,6 +16,7 @@ import { questTurnLimit } from "@/functions/src/quest/dice";
 import { previewQuestRoll, PSA_FRAGMENT_TARGET } from "@/functions/src/quest/psa";
 import { QUEST_LEVEL_LIMIT, questLevelLimit } from "@/functions/src/quest/level";
 import { questPresentReward, questRewardLabel, questRewardRanked } from "@/functions/src/quest/rewards";
+import { NANIKA_TIERS } from "@/functions/src/nanikaGachaTypes";
 import type { QuestAction, QuestPlayer, QuestStep } from "@/functions/src/quest/types";
 import QuestBoard from "./QuestBoard";
 import QuestRanking from "./QuestRanking";
@@ -358,6 +359,18 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       }
     });
   }
+  const categoryPrize = view?.categoryPrize;
+  const prizeBenefit = categoryPrize?.prize;
+  function receiveCategoryPrize(choice: "nanika_right" | "shipping" | "points") {
+    if (!run || !categoryPrize || categoryPrize.choice) return;
+    const prize = categoryPrize.prize;
+    if (prize.kind === "shipping" && !window.confirm(choice === "shipping" ? `「${prize.name}」の発送を申し込みますか？`
+      : `発送の代わりに${prize.conversionPoints}ptを受け取りますか？`)) return;
+    void operation(async current => {
+      await questCall("claimQuestCategoryPrize", { runId: run.id, slotId: selectedSlotId, choice });
+      if (current()) await reload();
+    });
+  }
   const settling = !!run && !player?.result && (run.state !== "published" || clock >= run.endsAt);
   const progressGauge = run && player && <div className={styles.gradeProgress}>
     <div className={styles.meter} role="meter" aria-label="実績の星務達成率" aria-valuenow={questPercent(player.score, run.rules)} aria-valuemin={0} aria-valuemax={100}>
@@ -481,6 +494,19 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       {!gameMode && !rankingOnly && runInformation}
       {rankingOnly && !uid && <Link href="/login">ログインしてランキングを見る</Link>}
       {player && !rankingOnly && !selecting && <>
+        {categoryPrize && <section className={styles.panel}>
+          <h2>{selectedSlotId}枠目のカテゴリ賞品</h2>
+          {error && <p role="alert" className={styles.error}>{error}</p>}
+          <p>{categoryPrize.prize.kind === "nanika_right"
+            ? NANIKA_TIERS.find(tier => tier.id === (prizeBenefit?.kind === "nanika_right" ? prizeBenefit.tier : undefined))?.label
+            : categoryPrize.prize.kind === "shipping" ? categoryPrize.prize.name : `${categoryPrize.prize.points}pt`}</p>
+          {categoryPrize.choice ? <p role="status">{categoryPrize.choice === "shipping" ? "発送を申し込みました。" :
+            categoryPrize.choice === "points" ? "ポイント受取済み" : "ガチャの当選権利を受取済み"}</p>
+            : categoryPrize.prize.kind === "shipping" ? <>
+              <button type="button" className={styles.primary} disabled={busy} onClick={() => receiveCategoryPrize("shipping")}>発送を申し込む</button>
+              <button type="button" disabled={busy} onClick={() => receiveCategoryPrize("points")}>{categoryPrize.prize.conversionPoints}ptに変換</button>
+            </> : <button type="button" className={styles.primary} disabled={busy} onClick={() => receiveCategoryPrize(categoryPrize.prize.kind)}>賞品を受け取る</button>}
+        </section>}
         <section className={`${slotCount > 1 ? styles.panel : styles.singleSlotSummary} ${styles.slotSummary}`} aria-label="プレイ枠と共通かけら">
           <h2>プレゼントのかけら 合計{view?.sharedFragments ?? player.psaFragments ?? 0}個</h2>
           {slotCount > 1 && <div className={styles.slotTabs} role="tablist" aria-label="プレイ枠を選ぶ" onKeyDown={event => {
@@ -567,6 +593,13 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
                 : player.shortcut === "missed" ? "今回は条件に届きませんでした" : player.shortcut === "used" ? "使用済み" : player.shortcut === "declined" ? "今回は見送りました" : "扉が開いています"}</p>
             </details>
           </details>
+          {gameMode && run.hope && run.hope.state !== "closed" && <details className={styles.gradeCard}>
+            <summary>ニブイチの希望について</summary>
+            {run.hope.startsAt !== undefined && <p>開始予定 {formatJstDateTime(new Date(run.hope.startsAt))} · 通常集計後に開始</p>}
+            <p>締切 {formatJstDateTime(new Date(run.hope.endsAt))}</p>
+            <p>全枠が「保証」の人、または3枠すべてで遊んで「耐え」1枠・「保証」2枠だった人から、下位の{run.hope.challengerLimit}人までが対象です。同点が境目をまたぐ場合、その同点の人は対象外です。</p>
+            <p>対象者は盤面から1回だけ挑戦できます。1〜3は「保証」のまま、4〜6は「耐え」に昇格します。</p>
+          </details>}
         <div ref={playArea} className={styles.playArea}>
           {gameMode && <section className={`${styles.questOperation} ${styles.progressSummary}`} aria-label="現在の星務">
             <div className={styles.progressHeading}>
@@ -580,7 +613,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
             </div>
           </section>}
           <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} workday={workday} legacyRescue={run.rules.rescue.enabled} hopeFlowers={hopeOpen && hopeOnSlot && !!hope?.prepared && !hope.die} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
-            {error && <p role="alert" className={styles.error}>{error}</p>}
+            {error && !categoryPrize && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
               {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}
             </div>

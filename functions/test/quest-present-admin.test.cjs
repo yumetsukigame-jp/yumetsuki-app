@@ -318,6 +318,59 @@ test("scheduled Hope waits before opening, permits edits before the start, and a
   assert.equal(data.get(runRef).state, "archived");
   assert.equal(data.get(runRef).hope.state, "closed");
 });
+test("Hope includes one middle and two lower results only for three played slots", async t => {
+  let now = 1800000000000;
+  t.mock.method(Date, "now", () => now);
+  openFixture();
+  Object.assign(data.get(runRef), { endsAt: now + 1000, xAccountList: ["@a", "@a", "@a", "@b", "@b", "@b", "@c", "@c", "@c"] });
+  data.get(runRef).rules.rescue = { ...data.get(runRef).rules.rescue, enabled: false };
+  for (const [uid, scores, used] of [["a", [53, 20, 40], [2, 1, 2]], ["b", [53, 54, 40], [2, 2, 2]], ["c", [53, 30, 40], [2, 0, 1]]]) {
+    data.set(`users/${uid}`, { xAccount: `@${uid}`, displayName: uid });
+    await call(quest, "joinQuest", { runId: "run" }, uid);
+    for (let i = 0; i < 3; i++) Object.assign(data.get(`${runRef}/players/${uid}/plays/${i + 1}`), { score: scores[i], used: used[i] });
+  }
+  await call(quest, "adminScheduleQuestHope", { runId: "run", candidateLimit: 3, challengerLimit: 3, endsAt: now + 60000 });
+  now += 1001;
+  for (let i = 0; i < 20 && data.get(runRef).hope.state !== "ready"; i++) {
+    await call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true });
+  }
+  const { items } = await call(quest, "adminListQuestHope", { runId: "run" });
+  assert.deepEqual(items, [{ displayName: "a", slotId: 3, score: 53, playScore: 40, die: null }]);
+});
+test("category prizes are frozen at archive and claimed once per play, with exclusive shipping and conversion", async () => {
+  openFixture(["@a", "@a", "@a", "@b"]);
+  data.set("users/b", { xAccount: "@b", displayName: "B", points: 100 });
+  await call(quest, "joinQuest", { runId: "run" }, "b");
+  Object.assign(data.get(`${runRef}/players/b/plays/1`), { score: 53 });
+  await call(quest, "joinQuest", { runId: "run" }, "a");
+  seedPlay(1, { score: 10 }); seedPlay(2, { score: 53 }); seedPlay(3, { score: 71 });
+  const prizes = { lower: { kind: "points", points: 20 },
+    middle: { kind: "shipping", name: "Fixture box", conversionPoints: 30 },
+    upper: { kind: "nanika_right", tier: "universe" } };
+  const save = { runId: "run", revision: 0, prizes };
+  await assert.rejects(call(quest, "adminSaveQuestCategoryPrizes", save, "a"), { code: "permission-denied" });
+  await call(quest, "adminSaveQuestCategoryPrizes", save);
+  await assert.rejects(call(quest, "adminSaveQuestCategoryPrizes", save), { code: "aborted" });
+  const claim = (slotId, choice) => call(quest, "claimQuestCategoryPrize", { runId: "run", slotId, choice }, "a");
+  await assert.rejects(claim(1, "points"), { code: "failed-precondition" });
+  await finalize();
+  await assert.rejects(call(quest, "adminSaveQuestCategoryPrizes", { ...save, revision: 1 }), { code: "failed-precondition" });
+  await Promise.all([claim(1, "points"), claim(1, "points")]);
+  await claim(2, "points");
+  await assert.rejects(claim(2, "shipping"), { code: "already-exists" });
+  await claim(3, "nanika_right");
+  await claim(3, "nanika_right");
+  assert.equal(data.get("users/a").points, 150);
+  assert.equal((await call(quest, "getQuest", { archive: true, runId: "run", slotId: 2 }, "a")).categoryPrize.choice, "points");
+  assert.equal([...data.keys()].filter(p => p.includes("/categoryPrizeClaims/")).length, 3);
+  await call(quest, "claimQuestCategoryPrize", { runId: "run", slotId: 1, choice: "shipping" }, "b");
+  await assert.rejects(call(quest, "claimQuestCategoryPrize", { runId: "run", slotId: 1, choice: "points" }, "b"),
+    { code: "already-exists" });
+  const shipments = [...data.entries()].filter(([path]) => path.startsWith("shippingPending/"));
+  assert.equal(shipments.length, 1);
+  assert.equal(shipments[0][1].name, "Fixture box");
+  assert.equal(data.get("users/b").points, 100);
+});
 test("16/14 requires explicit bonus dice, preserves normal entitlement and accepts bonus turn rankings", async () => {
   openFixture(); data.get(runRef).rules.extraTurns = 2;
   await call(quest, "joinQuest", { runId: "run" }, "a");

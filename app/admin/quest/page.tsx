@@ -10,7 +10,7 @@ import { auth, db, storage } from "@/firebase";
 import { formatJstDateTime, parseJstDateTime } from "@/app/lib/dateTime";
 import { questCall, questError, questFlags, questGroups } from "@/app/lib/quest";
 import { GACHA_EVENT_FOLDER, GACHA_REGULAR_FOLDER, LEGACY_GACHA_FOLDER } from "@/app/lib/imageFolders";
-import type { QuestDraft, QuestFlag, QuestPublicRun, QuestRules, QuestSimulation } from "@/functions/src/quest/types";
+import type { QuestCategoryPrizes, QuestDraft, QuestFlag, QuestGroup, QuestPublicRun, QuestRules, QuestSimulation } from "@/functions/src/quest/types";
 import { QUEST_MENU_LABELS, type QuestMenuAccess, type QuestMenuMode } from "@/functions/src/quest/menu";
 import { questDiceBatches, questNormalReleased } from "@/functions/src/quest/distribution";
 import { validateQuestThumbnail } from "@/functions/src/quest/config";
@@ -30,8 +30,9 @@ const recommendedNumbers: Record<Numeric, number> = {
   stepStarPoints: 1, levelPoints: 12, levelScore: 2, percentMax: 80, percentDecimals: 1,
   middleMin: 52, upperMin: 68, topMinProgress: 66, topMinLevel: 6,
 };
-type AdminRun = QuestPublicRun & { xAccountList: string[]; simulation: QuestSimulation[] | null; simulatedVersion: number | null };
-type HopeList = { items: { displayName: string; slotId: number; score: number; die: number | null }[]; nextCursor: string | null };
+type CategorySettings = { revision: number; prizes: QuestCategoryPrizes };
+type AdminRun = QuestPublicRun & { categoryPrizes?: CategorySettings | null; xAccountList: string[]; simulation: QuestSimulation[] | null; simulatedVersion: number | null };
+type HopeList = { items: { displayName: string; slotId: number; score: number; playScore?: number; die: number | null }[]; nextCursor: string | null };
 type Listing = { items: AdminRun[]; nextCursor: string | null };
 type BulkRequest = { runId: string; grantId: string; count: number; reason: string; expectedTotal: number; kind?: "normal" | "extra" };
 type DeleteRequest = { runId: string; version: number; title: string; confirmed: true };
@@ -139,6 +140,59 @@ function toDraft(form: Form, boardVersion: QuestRules["boardVersion"]): QuestDra
       psaRanking: legacy ? form.psaRanking : true, ...(!legacy ? { presentReward } : {}),
       upperSeats: numberValue(form.upperSeats, "アド以上の最低人数"), lowerSeats: numberValue(form.lowerSeats, "保証以下の最低人数"), ...numbers, distribution, rescue } };
 }
+const prizeGroups = ["lower", "middle", "upper", "top"] as const;
+function QuestCategoryPrizeForm({ run, busy, onSave }: {
+  run: AdminRun; busy: boolean; onSave: (prizes: QuestCategoryPrizes) => void;
+}) {
+  const saved = run.categoryPrizes?.prizes ?? {};
+  const [kinds, setKinds] = useState(() => Object.fromEntries(prizeGroups.map(group => [group, saved[group]?.kind ?? ""])) as
+    Record<QuestGroup, "" | NonNullable<QuestCategoryPrizes[QuestGroup]>["kind"]>);
+  const editable = ["draft", "published", "settling"].includes(run.state);
+  function submit(fields: FormData) {
+    const prizes: QuestCategoryPrizes = {};
+    for (const group of prizeGroups) {
+      if (kinds[group] === "nanika_right") {
+        const tier = NANIKA_TIERS.find(item => item.id === fields.get(`${group}-tier`));
+        if (tier) prizes[group] = { kind: "nanika_right", tier: tier.id };
+      } else if (kinds[group] === "shipping") {
+        prizes[group] = { kind: "shipping", name: String(fields.get(`${group}-name`)),
+          conversionPoints: Number(fields.get(`${group}-conversion`)) };
+      } else if (kinds[group] === "points") {
+        prizes[group] = { kind: "points", points: Number(fields.get(`${group}-points`)) };
+      }
+    }
+    onSave(prizes);
+  }
+  return <details className={styles.panel}>
+    <summary>結果カテゴリ別の賞品</summary>
+    <form className={styles.form} onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
+      <p className={styles.small}>最終評価ごとに、アーカイブ後に各プレイ枠で１回受け取れます。</p>
+      {prizeGroups.map(group => {
+        const prize = saved[group];
+        return <fieldset key={group} className={styles.settingsGroup} disabled={busy || !editable}>
+          <legend>{questGroups[group]}</legend>
+          <label>賞品の種類<select value={kinds[group]} onChange={event =>
+            setKinds(previous => ({ ...previous, [group]: event.target.value as typeof kinds[QuestGroup] }))}>
+            <option value="">設定なし</option><option value="nanika_right">何かの景品ガチャ</option>
+            <option value="shipping">指定した賞品の発送</option><option value="points">ポイントのみ</option>
+          </select></label>
+          {kinds[group] === "nanika_right" && <label>ガチャ<select name={`${group}-tier`} required defaultValue={prize?.kind === "nanika_right" ? prize.tier : ""}>
+            <option value="">ガチャを選択</option>{NANIKA_TIERS.map(tier => <option key={tier.id} value={tier.id}>{tier.label}</option>)}
+          </select></label>}
+          {kinds[group] === "shipping" && <>
+            <label>賞品名<input name={`${group}-name`} required maxLength={200} defaultValue={prize?.kind === "shipping" ? prize.name : ""} /></label>
+            <label>発送しない場合の変換ポイント<input name={`${group}-conversion`} type="number" required min={0} max={Number.MAX_SAFE_INTEGER}
+              defaultValue={prize?.kind === "shipping" ? prize.conversionPoints : ""} /></label>
+          </>}
+          {kinds[group] === "points" && <label>賞品ポイント<input name={`${group}-points`} type="number" required min={1} max={Number.MAX_SAFE_INTEGER}
+            defaultValue={prize?.kind === "points" ? prize.points : ""} /></label>}
+        </fieldset>;
+      })}
+      {editable && <button className={styles.primary} disabled={busy}>カテゴリ賞品を保存</button>}
+    </form>
+  </details>;
+}
+
 export default function QuestAdminPage() {
   const [form, setForm] = useState(newForm);
   const [selected, setSelected] = useState<AdminRun | null>(null);
@@ -620,6 +674,17 @@ export default function QuestAdminPage() {
       </form>
       </details>}
     </section>}
+    {selected && selected.state !== "deleting" && <QuestCategoryPrizeForm
+      key={`${selected.id}:${selected.categoryPrizes?.revision ?? 0}`} run={selected} busy={busy}
+      onSave={prizes => void work(async () => {
+        const categoryPrizes = await questCall<CategorySettings>("adminSaveQuestCategoryPrizes", {
+          runId: selected.id, revision: selected.categoryPrizes?.revision ?? 0, prizes,
+        });
+        setSelected(previous => previous?.id === selected.id ? { ...previous, categoryPrizes } : previous);
+        setListing(previous => previous ? { ...previous, items: previous.items.map(item =>
+          item.id === selected.id ? { ...item, categoryPrizes } : item) } : previous);
+        setStatus("カテゴリ賞品を保存しました。");
+      })} />}
     {selected && (selected.state === "published" || selected.hope) && <section className={`${styles.panel} ${styles.form}`}>
       <h2>ニブイチの希望</h2>
       {((!selected.hope && selected.state === "published") || (selected.hope &&
@@ -662,7 +727,7 @@ export default function QuestAdminPage() {
             {hopeList.data.items.length ? <ul className={styles.ranking}>
               {hopeList.data.items.map((entry, index) => <li key={index}>
                 <strong>{entry.displayName}</strong>
-                <span>{entry.slotId}枠目 · {entry.score}点{entry.die ? ` · 出目${entry.die}（${entry.die >= 4 ? "耐えに昇格" : "保証"}）` : ""}</span>
+                <span>{entry.slotId}枠目 · {entry.playScore ?? entry.score}点{entry.playScore !== undefined && `（選考 ${entry.score}点）`}{entry.die ? ` · 出目${entry.die}（${entry.die >= 4 ? "耐えに昇格" : "保証"}）` : ""}</span>
               </li>)}
             </ul> : <p>挑戦対象者はいません。</p>}
             {hopeList.data.nextCursor && <button type="button" disabled={busy} onClick={() => void work(async () => {

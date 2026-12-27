@@ -101,7 +101,7 @@ export type QuestPlayer = QuestState & {
   result: QuestResult | null; eligibleAt: number; eligibility: QuestFlag[];
 };
 export type QuestHopeEntry = {
-  slotId: QuestSlotId; score: number; playId: string; displayName: string; prepared?: boolean; die?: number;
+  slotId: QuestSlotId; score: number; playScore?: number; playId: string; displayName: string; prepared?: boolean; die?: number;
 };
 export type QuestProgress = {
   hopePromoted?: boolean;
@@ -132,5 +132,10 @@ import type { NanikaTier } from "../nanikaGachaTypes";
 export type QuestPresentBenefit = { kind: "nanika_right"; tier: NanikaTier } |
   { kind: "shipping"; name: string; image?: string };
 export type QuestPresentReward = { winnerCount: number; selection: "fragment_rank"; benefit?: QuestPresentBenefit };
+export type QuestCategoryPrize =
+  | { kind: "nanika_right"; tier: NanikaTier }
+  | { kind: "shipping"; name: string; conversionPoints: number }
+  | { kind: "points"; points: number };
+export type QuestCategoryPrizes = Partial<Record<QuestGroup, QuestCategoryPrize>>;
 export type QuestIssuedReward = { benefit: QuestPresentBenefit; status: "issued" | "claimed" | "pending";
   requestId?: string };

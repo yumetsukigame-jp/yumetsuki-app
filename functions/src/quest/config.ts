@@ -1,7 +1,7 @@
 import type { QuestDraft, QuestFlag, QuestRules } from "./types";
 import { QUEST_LEVEL_LIMIT } from "./level";
 import { NANIKA_TIERS } from "../nanikaGachaTypes";
-import type { QuestPresentReward } from "./types";
+import type { QuestCategoryPrizes, QuestPresentReward } from "./types";
 
 export class QuestInputError extends Error {}
 
@@ -43,6 +43,29 @@ export function validateQuestPresentReward(raw: unknown): QuestPresentReward {
     throw new QuestInputError("プレゼント画像URLが不正です");
   }
   return { winnerCount, selection: "fragment_rank", benefit: { kind: "shipping", name, ...(image ? { image } : {}) } };
+}
+export function validateQuestCategoryPrizes(raw: unknown): QuestCategoryPrizes {
+  const groups = ["lower", "middle", "upper", "top"] as const;
+  const choices = questObject(raw, [...groups]);
+  const prizes: QuestCategoryPrizes = {};
+  for (const group of groups) {
+    if (choices[group] === undefined) continue;
+    const choice = questObject(choices[group], ["kind", "tier", "name", "conversionPoints", "points"]);
+    if (choice.kind === "nanika_right") {
+      questObject(choice, ["kind", "tier"]);
+      const tier = NANIKA_TIERS.find(tier => tier.id === choice.tier);
+      if (!tier) throw new QuestInputError("賞品のガチャを指定してください");
+      prizes[group] = { kind: "nanika_right", tier: tier.id };
+    } else if (choice.kind === "shipping") {
+      questObject(choice, ["kind", "name", "conversionPoints"]);
+      prizes[group] = { kind: "shipping", name: questText(choice.name, "賞品名", 200),
+        conversionPoints: questInteger(choice.conversionPoints, "発送しない場合の変換ポイント", 0, Number.MAX_SAFE_INTEGER) };
+    } else if (choice.kind === "points") {
+      questObject(choice, ["kind", "points"]);
+      prizes[group] = { kind: "points", points: questInteger(choice.points, "賞品ポイント", 1, Number.MAX_SAFE_INTEGER) };
+    } else throw new QuestInputError("賞品の種類を指定してください");
+  }
+  return prizes;
 }
 export function validateQuestThumbnail(raw: unknown) {
   const thumbnail = questText(raw, "画像URL", 2000);
