@@ -1,0 +1,11 @@
+{
+  "workbook": "PSA_カード管理台帳.xlsx",
+  "sheet": "画像一覧",
+  "columns": {
+    "certificate": "A",
+    "grade": "C"
+  },
+  "workbookSha256": "fb83ad20b9d48513b84054fa9dd41b0a517c09d3de32b67dcdabcee9b70574f8",
+  "currentRecords": 263,
+  "retainedRecords": 263
+}

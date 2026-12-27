@@ -123,7 +123,7 @@ test("shows all users and archived rounds with pending, shipped, cancelled and a
   assert.equal(byId.get("points")?.points, 30); assert.equal(byId.get("points")?.automatic, true);
   assert.equal(byId.get("cancelled")?.status, "shipping_cancelled"); assert.equal(byId.get("cancelled")?.points, 71);
   assert.deepEqual(f.joins[1].sort(), ["shippingDone/shipped", "shippingDone/shipping"]);
-  for (const item of page.items) assert.deepEqual(Object.keys(item).sort(), ["acceptedAt", "automatic", "expired", "id", "name", "nickname", "points", "status"]);
+  for (const item of page.items) assert.deepEqual(Object.keys(item).sort(), ["acceptedAt", "automatic", "expired", "id", "image", "name", "nickname", "points", "status"]);
   assert.equal(JSON.stringify(page).includes("private"), false);
 });
 
@@ -134,4 +134,26 @@ test("includes the exact month boundary, excludes older records and does no join
   const empty = fixture([]);
   const page = await listNanikaWinningHistory(empty.db, { tier: "present" }, NOW);
   assert.deepEqual(page.items, []); assert.equal(page.nextCursor, null); assert.deepEqual(empty.joins, []);
+});
+
+
+test("uses the exact winning image and certificate grade without scanning or adding joins", async () => {
+  const f = fixture([["graded", receipt({ imageId: "psa-cert-157435306", name: "ルカリオ" })],
+    ["missing-image", receipt({ imageId: "../private", name: "旧景品" })]]);
+  const page = await listNanikaWinningHistory(f.db, { tier: "psa" }, NOW);
+  const graded = page.items.find(item => item.id === "graded");
+  assert.equal(graded?.image, "/api/nanika-gacha/images/psa-cert-157435306");
+  assert.equal(graded?.name, "ルカリオ（PSA6）");
+  assert.equal(page.items.find(item => item.id === "missing-image")?.image, null);
+  assert.deepEqual(f.joins, [["users/alice"]]);
+  assert.equal(f.reads[0].fields.includes("imageId"), true);
+});
+test("does not duplicate grades or assign grades to ungraded presents", async () => {
+  const { nanikaWinningPrize } = await import("./nanikaWinningPrize");
+  assert.equal(nanikaWinningPrize("PSA9 カード", "psa-cert-154679093", "psa").name, "PSA9 カード");
+  assert.equal(nanikaWinningPrize("カード（ＰＳＡ９）", "psa-cert-154679093", "psa").name, "カード（ＰＳＡ９）");
+  assert.equal(nanikaWinningPrize("カード", "psa-cert-154679093", "psa").name, "カード（PSA9）");
+  assert.equal(nanikaWinningPrize("ぬいぐるみ", "plush", "present").name, "ぬいぐるみ");
+  assert.equal(nanikaWinningPrize("未照合", "psa-cert-000000000", "satellite").name, "未照合（PSAグレード未確認）");
+  assert.equal(nanikaWinningPrize("PSA MAGAZINE CARD", "psa-cert-157435306", "psa").name, "PSA MAGAZINE CARD（PSA6）");
 });

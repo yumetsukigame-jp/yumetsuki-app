@@ -18,10 +18,14 @@ async function run() {
       </main>);`, loader: "tsx", resolveDir: repo },
     bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic", outfile: "fixture.js",
     plugins: [{ name: "public-assets", setup(builder) {
+      builder.onResolve({ filter: /^next\/image$/ }, () => ({ path: "next-image", namespace: "fixture-image" }));
+      builder.onLoad({ filter: /.*/, namespace: "fixture-image" }, () => ({ contents: "import React from 'react'; export default function Image({unoptimized,...props}) { void unoptimized; return <img {...props}/>; }", loader: "jsx", resolveDir: repo }));
       builder.onResolve({ filter: /^\// }, args => args.kind === "url-token" ? { path: args.path, external: true } : undefined);
     } }],
   });
   const server = http.createServer((req, res) => {
+    if (req.url === "/mock-prize.svg") { res.setHeader("Content-Type", "image/svg+xml"); return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="220"><rect width="160" height="220" fill="#e2e8f0"/><rect x="15" y="50" width="130" height="150" fill="#075985"/><text x="80" y="30" text-anchor="middle" font-size="18">PSA 9</text></svg>'); }
+    if (req.url === "/missing-prize.webp") { res.statusCode = 404; return res.end(); }
     const output = bundle.outputFiles.find(file => file.path.endsWith(req.url === "/fixture.css" ? ".css" : ".js"));
     if (req.url === "/fixture.js" || req.url === "/fixture.css") {
       res.setHeader("Content-Type", req.url.endsWith(".css") ? "text/css" : "application/javascript"); res.end(output.text);
@@ -36,13 +40,14 @@ async function run() {
         for (const width of [320, 375]) {
           const context = await browser.newContext({ viewport: { width, height: 900 } });
           const page = await context.newPage();
-          const errors = [], calls = [];
+          const errors = [], calls = [], imageCalls = [];
           let failStar = true, releaseOld;
           const waiting = new Promise(resolve => { releaseOld = resolve; });
           page.on("pageerror", error => errors.push(error.message));
           await context.route("**/*", async route => {
             const url = new URL(route.request().url());
             if (url.origin !== base) return route.abort();
+            if (["/mock-prize.svg", "/missing-prize.webp"].includes(url.pathname)) imageCalls.push(url.pathname);
             if (url.pathname !== "/api/nanika-gacha/history") return route.continue();
             const tier = url.searchParams.get("tier"), cursor = url.searchParams.get("cursor");
             calls.push({ tier, cursor });
@@ -53,8 +58,8 @@ async function run() {
             const statuses = ["pending", "shipping_requested", "shipped", "points", "shipping_cancelled"];
             const items = Array.from({ length: cursor ? 6 : 20 }, (_, index) => {
               const n = cursor ? index + 19 : index;
-              return { id: `win-${n}`, name: firstPresent ? "遅延した古い結果" : `景品${n}・長い日本語の名称も折り返して表示されます`,
-                nickname: `ニックネーム${n}`, acceptedAt: now - n * 60000, status: statuses[n % 5],
+              return { id: `win-${n}`, name: firstPresent ? "遅延した古い結果" : `景品${n}・長い日本語の名称も折り返して表示されます（PSA9）`,
+                image: n === 1 ? "/missing-prize.webp" : "/mock-prize.svg", nickname: `ニックネーム${n}`, acceptedAt: now - n * 60000, status: statuses[n % 5],
                 points: n % 5 >= 3 ? 100 : null, automatic: n % 5 === 3, expired: n === 0 };
             });
             await route.fulfill({ contentType: "application/json", body: JSON.stringify({ items,
@@ -63,10 +68,16 @@ async function run() {
           await page.goto(base);
           await page.getByRole("heading", { name: "何かの景品ガチャ", exact: true }).waitFor();
           assert.equal(calls.length, 0, "Mounting all categories must not request any history");
+          assert.equal(imageCalls.length, 0, "History thumbnails must not load before opening history");
           const psa = page.locator('[data-tier="psa"]');
           await psa.getByRole("button", { name: "当選履歴", exact: true }).evaluate(button => { button.click(); button.click(); });
           await psa.getByText("発送済み", { exact: true }).first().waitFor();
           assert.equal(calls.length, 1); assert.equal(calls[0].tier, "psa");
+          const thumbnail = psa.locator('img').first();
+          await thumbnail.waitFor();
+          await page.waitForFunction(() => { const image=document.querySelector('[data-tier="psa"] img'); return image?.complete && image.naturalWidth > 0; });
+          assert.deepEqual(await thumbnail.evaluate(img=>({width:img.getBoundingClientRect().width,height:img.getBoundingClientRect().height,loading:img.loading})), {width:64,height:88,loading:"lazy"});
+          await psa.getByText("画像なし", {exact:true}).first().waitFor();
           for (const text of ["受取方法を保留中", "発送待ち", "発送済み", "ポイント受取済み", "発送キャンセル・ポイント受取済み"]) {
             assert.ok(await psa.getByText(text, { exact: true }).count());
           }

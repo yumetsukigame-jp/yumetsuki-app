@@ -2,6 +2,7 @@ export type NanikaWinningStatus = "pending" | "shipping_requested" | "shipped" |
 export type NanikaWinningEntry = {
   id: string;
   name: string;
+  image: string | null;
   nickname: string;
   acceptedAt: number;
   status: NanikaWinningStatus;

@@ -1,10 +1,18 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import Image from "next/image";
 import type { NanikaTier } from "@/app/lib/nanikaGacha";
 import { NANIKA_WINNING_STATUS_LABELS, type NanikaWinningPage } from "@/app/lib/nanikaWinningHistoryTypes";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import styles from "./nanika.module.css";
+
+function WinningThumbnail({ image, name }: { image: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+  return image && !failed ? <Image src={image} alt={`${name}の縮小画像`} width={64} height={88}
+    unoptimized loading="lazy" className={styles.winningThumbnail} onError={() => setFailed(true)} /> :
+    <span className={styles.winningImageMissing}>画像なし</span>;
+}
 
 export default function NanikaWinningHistory({ tier }: { tier: NanikaTier }) {
   const [open, setOpen] = useState(false);
@@ -54,8 +62,11 @@ export default function NanikaWinningHistory({ tier }: { tier: NanikaTier }) {
       {!busy && !error && page?.items.length === 0 && <p>直近1か月の当選履歴はありません。</p>}
       <ol className={styles.winningList}>
         {page?.items.map(item => <li key={item.id} className={styles.winningEntry}>
-          <div className={styles.winningHeading}><strong>{item.name}</strong>
-            <span className={styles.winningStatus} data-status={item.status}>{NANIKA_WINNING_STATUS_LABELS[item.status]}</span></div>
+          <div className={styles.winningPrize}>
+            <WinningThumbnail key={item.image} image={item.image} name={item.name} />
+            <div className={styles.winningPrizeInfo}><strong>{item.name}</strong>
+              <span className={styles.winningStatus} data-status={item.status}>{NANIKA_WINNING_STATUS_LABELS[item.status]}</span></div>
+          </div>
           <p>ニックネーム：{item.nickname}</p>
           <p className={styles.note}>当選日時：<time dateTime={new Date(item.acceptedAt).toISOString()}>{formatJstDateTime(new Date(item.acceptedAt))}</time></p>
           {item.points !== null && <p>受取ポイント：{item.points.toLocaleString("ja-JP")} pt{item.automatic ? "（期限切れによる自動受取）" : ""}</p>}

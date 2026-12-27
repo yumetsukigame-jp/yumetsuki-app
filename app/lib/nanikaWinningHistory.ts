@@ -2,6 +2,8 @@ import { FieldPath, Timestamp, type Firestore } from "firebase-admin/firestore";
 import { NANIKA_TIERS, type NanikaTier } from "../../functions/src/nanikaGachaTypes";
 import type { NanikaWinningEntry, NanikaWinningPage } from "./nanikaWinningHistoryTypes";
 
+import { nanikaWinningPrize } from "./nanikaWinningPrize";
+
 const PAGE_SIZE = 20;
 const JST = 9 * 60 * 60 * 1000;
 type Cursor = { version: 1; tier: NanikaTier; asOf: number; lastAt: number; lastId: string };
@@ -46,7 +48,7 @@ export async function listNanikaWinningHistory(db: Firestore, { tier, cursor }: 
     .where("acceptedAt", ">=", Timestamp.fromMillis(since)).where("acceptedAt", "<=", Timestamp.fromMillis(asOf))
     .orderBy("acceptedAt", "desc").orderBy(FieldPath.documentId(), "desc");
   if (cursor) query = query.startAfter(Timestamp.fromMillis(cursor.lastAt), cursor.lastId);
-  const snapshot = await query.select("uid", "name", "acceptedAt", "deadline", "choice", "automatic",
+  const snapshot = await query.select("uid", "name", "imageId", "acceptedAt", "deadline", "choice", "automatic",
     "shippingCancelled", "cancellationPoints", "exchangePoints").limit(PAGE_SIZE + 1).get();
   const records = snapshot.docs.slice(0, PAGE_SIZE);
   const uids = [...new Set(records.map(record => record.get("uid"))
@@ -67,7 +69,7 @@ export async function listNanikaWinningHistory(db: Firestore, { tier, cursor }: 
     const points = record.get(status === "shipping_cancelled" ? "cancellationPoints" : "exchangePoints");
     const deadline = record.get("deadline");
     return {
-      id: record.id, name: typeof record.get("name") === "string" ? record.get("name") : "景品名未登録",
+      id: record.id, ...nanikaWinningPrize(record.get("name"), record.get("imageId"), tier),
       nickname: typeof nickname === "string" && nickname.trim() ? nickname.trim() : "ニックネーム未登録",
       acceptedAt: record.get("acceptedAt").toMillis(), status,
       points: (status === "points" || status === "shipping_cancelled") && Number.isSafeInteger(points) && points >= 0 ? points : null,
