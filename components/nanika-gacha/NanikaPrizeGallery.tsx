@@ -6,6 +6,7 @@ import { callNanika, NANIKA_TIERS, type NanikaPrize, type NanikaTier } from "@/a
 import { NanikaFrame, nanikaError } from "./NanikaCommon";
 import { groupNanikaPrizes } from "@/app/lib/nanikaPrizeGroups";
 import styles from "./nanika.module.css";
+import NanikaWinningHistory from "./NanikaWinningHistory";
 
 export default function NanikaPrizeGallery({ tier, embedded = false, publicCatalog = false }: {
   tier: NanikaTier; embedded?: boolean; publicCatalog?: boolean;
@@ -58,6 +59,7 @@ export default function NanikaPrizeGallery({ tier, embedded = false, publicCatal
   const label = NANIKA_TIERS.find(item => item.id === tier)!.label;
   const nameId = `nanika-prize-name-${tier}`;
   const gallery = <>
+    <NanikaWinningHistory key={tier} tier={tier} />
     {!embedded && <p>気になる景品候補を見てみましょう。画像を押すと拡大できます。掲載は当選・確保の保証ではなく、候補は抽選や受取状況により変わります。引けるかどうかはガチャ一覧でご確認ください。</p>}
     {publicCatalog && <p className={styles.note}>同じカテゴリー・同じ名称の景品をまとめて表示しています。画像は代表の1点です。
       {cursor && "点数は読み込み済みの景品候補数です。次の50件を表示すると増える場合があります。"}</p>}

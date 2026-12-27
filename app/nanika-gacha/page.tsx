@@ -11,6 +11,7 @@ import { resolveGachaAnimationLevel } from "@/functions/src/gachaAnimation";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import { nanikaDrawBlockReason, nanikaDrawCost } from "@/app/lib/nanikaGachaDisplay";
 import styles from "@/components/nanika-gacha/nanika.module.css";
+import NanikaWinningHistory from "@/components/nanika-gacha/NanikaWinningHistory";
 
 export default function NanikaGachaPage() {
   const { ready, uid } = useNanikaAuth();
@@ -107,6 +108,7 @@ export default function NanikaGachaPage() {
         {slot.visible && <p className={styles.note}>公開日時：{slot.publishedAt == null ? "未記録" : formatJstDateTime(new Date(slot.publishedAt))}</p>}
         <p>ポイントで受け取る場合：<strong>{slot.exchangePoints === null ? "未設定" : `${slot.exchangePoints} pt`}</strong></p>
         <Link href={`/nanika-gacha/prizes/${slot.tier}`} className={styles.prizeListLink}>景品候補を見る</Link>
+        <NanikaWinningHistory key={slot.tier} tier={slot.tier} />
         <div className={styles.rightOption}>
           <p>当選権利：<strong>{own ? `${slot.remainingRights}回分` : "ログインして確認"}</strong></p>
           <p>追加で使うポイント：<strong>0 pt</strong></p>

@@ -43,3 +43,15 @@
 .page summary { min-height: 48px; padding: 12px 0; cursor: pointer; font-weight: 700; }
 .laterLink { display: inline-flex; align-items: center; min-height: 48px; padding: 10px 16px; color: #1d4ed8; }
 .page :is(button, a, input, summary):focus-visible { outline: 3px solid #b45309; outline-offset: 3px; }
+
+.winningHistory { margin: 16px 0; }
+.historyPanel { margin-top: 12px; padding: 16px; border: 1px solid #cbd5e1; border-radius: 12px; background: #f8fafc; }
+.historyPanel h3 { font-size: 18px; font-weight: 700; }
+.winningList { list-style: none; margin: 16px 0; padding: 0; display: grid; gap: 12px; }
+.winningEntry { min-width: 0; padding: 14px; border: 1px solid #dbe2ec; border-radius: 10px; background: #fff; }
+.winningHeading { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.winningStatus { display: inline-block; max-width: 100%; padding: 3px 10px; border-radius: 8px; background: #e0f2fe; color: #075985; font-size: 14px; font-weight: 700; }
+.winningStatus[data-status="pending"] { background: #fef3c7; color: #78350f; }
+.winningStatus[data-status="shipped"] { background: #dcfce7; color: #166534; }
+.winningStatus[data-status="points"], .winningStatus[data-status="shipping_cancelled"] { background: #ede9fe; color: #5b21b6; }
+@media (max-width: 480px) { .historyPanel, .winningEntry { padding: 12px; } }
