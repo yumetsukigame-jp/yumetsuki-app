@@ -76,9 +76,14 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
   const lowerSeats = run.rules.lowerSeats ?? 0;
   const showMinimums = kind === "progress" && !turn && !archive && !!(upperSeats || lowerSeats);
   const playCount = data?.stages.reduce((total, stage) => total + stage.count, 0) ?? 0;
+  const rows = data?.items ?? [];
+  const upperRank = rows[upperSeats - 1]?.rank;
+  const upperBoundary = rows.findIndex((player, index) => index >= upperSeats && player.rank !== upperRank);
+  const lowerStart = playCount - lowerSeats;
+  const lowerBoundary = (rows[lowerStart]?.rank ?? lowerStart + 1) - 1;
   const minimumLines = showMinimums && upperSeats + lowerSeats <= playCount ? [
-    ...(upperSeats > 0 ? [{ index: upperSeats, label: `アド以上・上位${upperSeats}枠の目安` }] : []),
-    ...(lowerSeats > 0 ? [{ index: playCount - lowerSeats, label: `保証・下位${lowerSeats}枠の目安` }] : []),
+    ...(upperSeats > 0 ? [{ index: upperBoundary, label: `アド以上・上位${upperSeats}枠の目安` }] : []),
+    ...(lowerSeats > 0 ? [{ index: lowerBoundary, label: `保証・下位${lowerSeats}枠の目安` }] : []),
   ] : [];
   const Title = archive ? "h2" : "h1";
   return <section className={styles.rankPanel}>
@@ -123,8 +128,8 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
     {error && <p role="alert">{error}</p>}
     {data?.own && !data.items.some(player => player.id === data.own?.id) &&
       <ol className={styles.rankList} aria-label="あなたの順位">{row(data.own, true)}</ol>}
-    <ol className={styles.rankList}>{data?.items.map((player, index, items) => {
-      const labels = index > 0 && items[index - 1].score !== player.score
+    <ol className={styles.rankList}>{rows.map((player, index) => {
+      const labels = index > 0
         ? minimumLines.filter(line => line.index === index).map(line => line.label) : [];
       return <Fragment key={player.id}>
         {labels.length > 0 && <li className={styles.rankMinimumLine}>{labels.join(" ／ ")}</li>}
