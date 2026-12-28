@@ -326,7 +326,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     !atFinish && availableDice === 0 && !dueDice &&
     (extraRemaining > 0 || (run?.rules.distribution.mode === "admin" && normalRemaining > 0));
   const hope = view?.hope;
-  const hopePending = !!run?.hope && run.state === "settling";
+  const hopePending = !!run?.hope && run.state === "settling" && !view?.resultFinal;
   const hopeOpen = run?.hope?.state === "open" && clock < run.hope.endsAt;
   const hopeOnSlot = hope?.slotId === selectedSlotId;
   function playHope(action: "prepare" | "roll") {

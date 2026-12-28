@@ -52,7 +52,7 @@ class Query {
       .map(p => new Snap(new Ref(p))).filter(s => this.filters.every(([key, op, v]) => {
         const a = scalar(s.get(key)), b = scalar(v);
         return op === "==" ? a === b : op === ">" ? a > b : op === ">=" ? a >= b :
-          op === "<" ? a < b : op === "in" ? v.includes(a) : op === "array-contains" ? a?.includes(b) : false;
+          op === "<" ? a < b : op === "<=" ? a <= b : op === "in" ? v.includes(a) : op === "array-contains" ? a?.includes(b) : false;
       }))
       .sort((a, b) => compare(a, this.orders.map(([key]) => value(b, key))))
       .filter(s => !this.after.length || compare(s, this.after) > 0).slice(this.skip ?? 0, (this.skip ?? 0) + this.maximum);
@@ -335,7 +335,7 @@ test("Hope includes one middle and two lower results only for three played slots
     await call(quest, "adminFinalizeQuest", { runId: "run", confirmed: true });
   }
   const { items } = await call(quest, "adminListQuestHope", { runId: "run" });
-  assert.deepEqual(items, [{ displayName: "a", slotId: 3, score: 53, playScore: 40, die: null }]);
+  assert.deepEqual(items, [{ displayName: "a", slotId: 2, score: 20, die: null }]);
 });
 test("category prizes are frozen at archive and claimed once per play, with exclusive shipping and conversion", async () => {
   openFixture(["@a", "@a", "@a", "@b"]);

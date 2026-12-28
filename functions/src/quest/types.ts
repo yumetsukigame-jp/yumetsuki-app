@@ -78,7 +78,8 @@ export type QuestDraft = {
 };
 export type QuestPublicRun = Omit<QuestDraft, "xAccountList" | "accessCode"> & {
   id: string; version: number; state: "draft" | "published" | "settling" | "archived" | "deleting";
-  hope?: { state: "queued" | "selecting" | "ready" | "open" | "closed"; candidateLimit: number; challengerLimit: number; startsAt?: number; endsAt: number; cutoff?: number | null };
+  categoryPrizesLocked?: boolean;
+  hope?: { state: "queued" | "selecting" | "ready" | "open" | "closed"; candidateLimit: number; challengerLimit: number; startsAt?: number; endsAt: number; cutoff?: number | null; cutoffProgress?: number; order?: "guarantee" };
   adminReleased?: number;
   distributionTransition?: {
     revision: number;
@@ -101,7 +102,7 @@ export type QuestPlayer = QuestState & {
   result: QuestResult | null; eligibleAt: number; eligibility: QuestFlag[];
 };
 export type QuestHopeEntry = {
-  slotId: QuestSlotId; score: number; playScore?: number; playId: string; displayName: string; prepared?: boolean; die?: number;
+  slotId: QuestSlotId; score: number; playScore?: number; progress?: number; playId: string; displayName: string; prepared?: boolean; die?: number;
 };
 export type QuestProgress = {
   hopePromoted?: boolean;

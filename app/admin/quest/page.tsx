@@ -147,7 +147,7 @@ function QuestCategoryPrizeForm({ run, busy, onSave }: {
   const saved = run.categoryPrizes?.prizes ?? {};
   const [kinds, setKinds] = useState(() => Object.fromEntries(prizeGroups.map(group => [group, saved[group]?.kind ?? ""])) as
     Record<QuestGroup, "" | NonNullable<QuestCategoryPrizes[QuestGroup]>["kind"]>);
-  const editable = ["draft", "published", "settling"].includes(run.state);
+  const editable = !run.categoryPrizesLocked && ["draft", "published", "settling"].includes(run.state);
   function submit(fields: FormData) {
     const prizes: QuestCategoryPrizes = {};
     for (const group of prizeGroups) {
@@ -166,7 +166,9 @@ function QuestCategoryPrizeForm({ run, busy, onSave }: {
   return <details className={styles.panel}>
     <summary>結果カテゴリ別の賞品</summary>
     <form className={styles.form} onSubmit={event => { event.preventDefault(); submit(new FormData(event.currentTarget)); }}>
-      <p className={styles.small}>最終評価ごとに、アーカイブ後に各プレイ枠で１回受け取れます。</p>
+      <p className={styles.small}>{run.categoryPrizesLocked
+        ? "希望の受付開始時に賞品設定を確定しました。"
+        : "希望の受付開始時に賞品設定を確定します。賞品は結果確定後、各プレイ枠で1回受け取れます。"}</p>
       {prizeGroups.map(group => {
         const prize = saved[group];
         return <fieldset key={group} className={styles.settingsGroup} disabled={busy || !editable}>

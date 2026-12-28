@@ -407,14 +407,16 @@ test("finalization resumes pages, hides partial summary, and never double-counts
 test("tie ranks paginate consistently without exposing UID/private data", async () => {
   const ref = await run(), uid = await join(ref), batch = db.batch();
   for (let i = 0; i < 30; i++) batch.set(ref.collection("progress").doc(`public-${String(i).padStart(2, "0")}`), {
-    displayName: `Test ${i}`, tileId: "s3-03", level: 4, used: 9, score: 50, uid: "MUST_NOT_LEAK", originalRolls: [6],
+    displayName: `Test ${i}`, tileId: i >= 6 ? "s3-04" : "s3-03", level: 4, used: 9, score: 50, uid: "MUST_NOT_LEAK", originalRolls: [6],
   });
   await batch.commit();
   const first = await call("listQuestProgress", { runId: ref.id }, uid);
   const second = await call("listQuestProgress", { runId: ref.id, cursor: first.nextCursor }, uid);
   assert.equal(first.items.length, 25);
   assert.equal(new Set([...first.items, ...second.items].map(row => row.id)).size, 31);
-  assert.ok(first.items.every(row => row.rank === 1));
+  assert.deepEqual(first.items.map(row => row.rank), [...Array(24).fill(1), 25]);
+  assert.deepEqual(second.items.map(row => row.rank), [...Array(5).fill(25), 31]);
+  assert.equal(second.nextCursor, null);
   assert.equal(first.own.rank, 31);
   assert.ok(!JSON.stringify(first).includes("MUST_NOT_LEAK"));
   assert.ok(!JSON.stringify(first).includes("originalRolls"));
@@ -770,4 +772,197 @@ test("unfinished fixed-seat settlement restarts its counts and clears old select
   assert.deepEqual(players.map(doc => doc.get("result.group")), ["lower", "upper"]);
   assert.equal((await ref.get()).get("summary.total"), 2);
   assert.equal((await db.doc(`nanikaGachaRights/${ids[0]}`).get()).get("psa"), 1);
+});
+
+test("one-day reopening preserves settled Hope and fragment rights through recalculation", async () => {
+  const now = Date.now();
+  const ref = await run({ rules: { ...rules, psaLimit: 1, psaRanking: true,
+    rescue: { ...rules.rescue, enabled: false } }, adminReleased: 14 });
+  const won = await join(ref), waiting = await join(ref), newCandidate = await join(ref);
+  const wonAccount = ref.collection("players").doc(won);
+  const wonPlay = wonAccount.collection("plays").doc("1");
+  await wonPlay.update({ psaFragments: 5 });
+  const initial = await call("getQuest", {}, won);
+  await action(ref, won, initial.player.version);
+  await ref.update({ endsAt: now - 1, hope: { state: "queued", candidateLimit: 3,
+    challengerLimit: 2, startsAt: now - 1, endsAt: now + 600000 } });
+  const finalize = () => call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  for (let i = 0; i < 10; i++) {
+    if ((await finalize()).waitingForHope) break;
+  }
+  const priorHope = (await ref.get()).get("hope");
+  assert.equal(priorHope.state, "open");
+  // Seed a resolved win and a separate unresolved right with deterministic scores.
+  const wonEntryRef = ref.collection("hopeEntries").doc(won);
+  const waitingEntryRef = ref.collection("hopeEntries").doc(waiting);
+  const wonEntry = { ...(await wonEntryRef.get()).data(), score: 0, prepared: true, die: 6, resolvedAt: now };
+  const waitingEntry = { ...(await waitingEntryRef.get()).data(), score: 1, prepared: true };
+  await wonEntryRef.set(wonEntry);
+  await waitingEntryRef.set(waitingEntry);
+  const originalReceipt = (await ref.collection("rewards").doc(won).get()).data();
+  assert.ok(originalReceipt);
+  const { startsAt, ...pausedHope } = priorHope;
+  await ref.update({ hope: { ...pausedHope, state: "ready", cutoff: 2, endsAt: now + 600000 },
+    categoryPrizes: { revision: 3, prizes: {} } });
+  const extension = { runId: ref.id, hopeEndsAt: now + 172800000 };
+  await assert.rejects(call("adminExtendSettledQuest", extension, won), { code: "permission-denied" });
+  assert.equal((await call("adminExtendSettledQuest", extension)).endsAt, now - 1 + 86400000);
+  await assert.rejects(call("adminExtendSettledQuest", extension));
+  const reopened = await call("getQuest", {}, won);
+  assert.equal(reopened.run.state, "published");
+  assert.equal(reopened.player.used, 1);
+  assert.equal(reopened.player.result, null);
+  assert.equal(reopened.hope.die, 6);
+  assert.equal((await action(ref, won, reopened.player.version)).player.used, 2);
+  await assert.rejects(call("playQuestHope", { runId: ref.id, slotId: 1, action: "roll" }, waiting));
+  await assert.rejects(finalize());
+  await wonPlay.update({ psaFragments: 0 });
+  await ref.collection("players").doc(newCandidate).collection("plays").doc("1").update({ psaFragments: 6 });
+  await ref.update({ endsAt: now - 1, "hope.startsAt": now - 1 });
+  for (let i = 0; i < 10; i++) {
+    if ((await finalize()).waitingForHope) break;
+  }
+  assert.equal((await ref.get()).get("hope.state"), "open");
+  assert.deepEqual((await wonEntryRef.get()).data(), wonEntry);
+  assert.deepEqual((await waitingEntryRef.get()).data(), waitingEntry);
+  assert.equal((await wonPlay.get()).get("result.hopePromoted"), true);
+  assert.deepEqual((await ref.collection("rewards").doc(won).get()).data(), originalReceipt);
+  assert.equal((await db.doc(`nanikaGachaRights/${won}`).get()).get("psa"), 1);
+  assert.equal((await db.doc(`nanikaGachaRights/${newCandidate}`).get()).get("psa"), 1);
+  assert.equal((await ref.get()).get("summary.presentRewards"), undefined);
+  assert.equal((await ref.get()).get("categoryPrizes.revision"), 3);
+  const listed = await call("adminListQuestHope", { runId: ref.id });
+  assert.equal(listed.items.length, 3);
+  assert.ok((await call("getQuest", {}, newCandidate)).hope);
+  assert.equal((await call("playQuestHope", { runId: ref.id, slotId: 1, action: "roll" }, won)).die, 6);
+});
+
+test("extended settlement orders equal scores by board progress and keeps exact quota ties together", async () => {
+  const now = Date.now(), ref = await run({
+    rules: { ...rules, upperSeats: 1, lowerSeats: 1 },
+  });
+  const ids = ["first-low", "second-high", "third-middle", "fourth-high", "fifth-low"]
+    .map(label => `${label}-${ref.id}`);
+  for (const [index, tileId] of ["s1-01", "s1-05", "s1-03", "s1-05", "s1-01"].entries()) {
+    await join(ref, ids[index]);
+    await ref.collection("players").doc(ids[index]).collection("plays").doc("1").update({ score: 55, tileId });
+  }
+  await ref.update({ endsAt: now - 1, extension: { previousEndsAt: now - 86400000 } });
+  await settleMinimumRun(ref);
+  const results = await Promise.all(ids.map(uid => ref.collection("players").doc(uid).get()));
+  assert.deepEqual(results.map(doc => doc.get("result.group")), ["lower", "upper", "middle", "upper", "lower"]);
+});
+
+test("extended Hope selects the less advanced equal-score candidate and passes on an exact tie", async () => {
+  for (const tied of [false, true]) {
+    const now = Date.now(), ref = await run();
+    const more = await join(ref), less = await join(ref), held = await join(ref);
+    const plays = ref.collection("players");
+    await plays.doc(more).collection("plays").doc("1").update({ score: 24, tileId: "s1-04" });
+    await plays.doc(less).collection("plays").doc("1").update({ score: 24, tileId: tied ? "s1-04" : "s1-02" });
+    const heldPlay = (await plays.doc(held).collection("plays").doc("1").get()).data();
+    const entry = { slotId: 1, score: 1, playId: heldPlay.publicPlayId, displayName: heldPlay.displayName,
+      prepared: true, die: 5, resolvedAt: now };
+    await ref.collection("hopeEntries").doc(held).set(entry);
+    await ref.update({ endsAt: now - 1, extension: { previousEndsAt: now - 86400000 },
+      hope: { state: "queued", candidateLimit: 1, challengerLimit: 1, cutoff: 2,
+        startsAt: now - 1, endsAt: now + 600000 } });
+    for (let i = 0; i < 10; i++) {
+      if ((await call("adminFinalizeQuest", { runId: ref.id, confirmed: true })).waitingForHope) break;
+    }
+    assert.equal((await ref.get()).get("hope.state"), "open");
+    assert.equal((await ref.get()).get("extension.additionalHopeUid"), tied ? undefined : less);
+    assert.deepEqual((await ref.collection("hopeEntries").doc(held).get()).data(), entry);
+    assert.equal((await plays.doc(held).collection("plays").doc("1").get()).get("result.hopePromoted"), true);
+    assert.equal((await ref.collection("hopeEntries").get()).size, tied ? 1 : 2);
+  }
+});
+
+test("future Hope uses a candidate's lowest guarantee slot and skips exact cutoff ties", async () => {
+  for (const exactTie of [false, true]) {
+    const now = Date.now();
+    const ref = await run({ rules: { ...rules, rescue: { ...rules.rescue, enabled: false } } });
+    const mixed = await join(ref), single = await join(ref);
+    const players = ref.collection("players");
+    for (const [uid, slot, score, tileId] of [
+      [mixed, 1, 45, "s2-05"],
+      [mixed, 2, 42, "s2-02"],
+      [mixed, 3, 58, "s3-05"],
+      [single, 1, 42, exactTie ? "s2-02" : "s2-03"],
+    ]) {
+      const actor = players.doc(uid), play = actor.collection("plays").doc(String(slot));
+      const seed = (await actor.collection("plays").doc("1").get()).data();
+      await play.set({ ...seed, slotId: slot, publicPlayId: slot === 1 ? seed.publicPlayId : randomUUID(),
+        score, tileId, used: 14 });
+    }
+    await ref.update({ endsAt: now - 1, hope: { state: "queued", candidateLimit: 1, challengerLimit: 1,
+      startsAt: now - 1, endsAt: now + 600000 } });
+    for (let i = 0; i < 10; i++) {
+      if ((await call("adminFinalizeQuest", { runId: ref.id, confirmed: true })).waitingForHope) break;
+    }
+    const preview = await call("adminListQuestHope", { runId: ref.id });
+    assert.deepEqual(preview.items.map(x => [x.slotId, x.score]), exactTie ? [] : [[2, 42]]);
+    const mixedView = await call("getQuest", {}, mixed);
+    const singleView = await call("getQuest", {}, single);
+    assert.equal(mixedView.hope?.slotId, exactTie ? undefined : 2);
+    assert.equal(singleView.hope, null);
+    await assert.rejects(call("playQuestHope", { runId: ref.id, slotId: 1, action: "prepare" }, single), { code: "permission-denied" });
+    if (!exactTie) {
+      assert.equal((await call("playQuestHope", { runId: ref.id, slotId: 2, action: "prepare" }, mixed)).prepared, true);
+    }
+  }
+});
+
+test("Hope opening freezes prizes and releases each account's per-slot claims when its results become final", async () => {
+  const ref = await run({ rules: { ...rules, rescue: { ...rules.rescue, enabled: false } } });
+  const outsider = await join(ref), challenger = await join(ref), expiry = await join(ref);
+  const play = (uid, slot = 1) => ref.collection("players").doc(uid).collection("plays").doc(String(slot));
+  await play(outsider).update({ score: 80 });
+  await play(challenger).update({ score: 20 });
+  await play(challenger, 2).set({ ...(await play(challenger).get()).data(), slotId: 2,
+    publicPlayId: randomUUID(), score: 30 });
+  await play(expiry).update({ score: 25 });
+
+  const save = revision => call("adminSaveQuestCategoryPrizes", { runId: ref.id, revision,
+    prizes: { upper: { kind: "points", points: 50 }, middle: { kind: "points", points: 20 },
+      lower: { kind: "points", points: 10 } } });
+  const claim = (actor, slotId = 1) => call("claimQuestCategoryPrize", { runId: ref.id, slotId, choice: "points" }, actor);
+  const view = (actor, slotId = 1) => call("getQuest", { runId: ref.id, slotId }, actor);
+  const finalize = () => call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  await save(0);
+  const now = Date.now();
+  await ref.update({ endsAt: now - 1, hope: { state: "queued", candidateLimit: 2, challengerLimit: 2,
+    endsAt: now + 600000 } });
+  for (let i = 0; i < 12; i++) if ((await finalize()).waitingForHope) break;
+  assert.equal((await ref.get()).get("hope.state"), "ready");
+  assert.equal((await view(outsider)).resultFinal, false);
+  await assert.rejects(claim(outsider), { code: "failed-precondition" });
+  await save(1);
+  await call("adminStartQuestHope", { runId: ref.id, endsAt: now + 600000 });
+  await assert.rejects(save(2), { code: "failed-precondition" });
+
+  const outsiderView = await view(outsider);
+  assert.equal(outsiderView.run.categoryPrizesLocked, true);
+  assert.equal(outsiderView.resultFinal, true);
+  assert.equal(outsiderView.categoryPrize.prize.points, 50);
+  await Promise.all([claim(outsider), claim(outsider)]);
+  assert.equal((await db.doc(`users/${outsider}`).get()).get("points"), 92);
+
+  assert.equal((await view(challenger, 2)).resultFinal, false);
+  await assert.rejects(claim(challenger, 2), { code: "failed-precondition" });
+  await call("playQuestHope", { runId: ref.id, slotId: 1, action: "prepare" }, challenger);
+  await assert.rejects(claim(challenger), { code: "failed-precondition" });
+  const { die } = await call("playQuestHope", { runId: ref.id, slotId: 1, action: "roll" }, challenger);
+  assert.equal((await view(challenger)).categoryPrize.prize.points, die >= 4 ? 20 : 10);
+  assert.equal((await view(challenger, 2)).resultFinal, true);
+  await Promise.all([claim(challenger), claim(challenger, 2)]);
+  assert.equal((await db.doc(`users/${challenger}`).get()).get("points"), die >= 4 ? 72 : 62);
+
+  await assert.rejects(claim(expiry), { code: "failed-precondition" });
+  await ref.update({ "hope.endsAt": Date.now() - 1 });
+  assert.equal((await view(expiry)).resultFinal, true);
+  await claim(expiry);
+  assert.equal(await finalize().then(result => result.complete), true);
+  await claim(expiry);
+  assert.equal((await db.doc(`users/${expiry}`).get()).get("points"), 52);
 });

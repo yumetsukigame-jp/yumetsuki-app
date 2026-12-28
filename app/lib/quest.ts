@@ -15,6 +15,7 @@ export type QuestView = {
   player: QuestPlayer | null;
   reason?: string | null;
   hope?: { slotId: number; prepared: boolean; die: number | null } | null;
+  resultFinal?: boolean;
   categoryPrize?: { prize: QuestCategoryPrize; choice: QuestCategoryPrize["kind"] | null } | null;
   dueDice?: number;
   dueExtraDice?: number;
