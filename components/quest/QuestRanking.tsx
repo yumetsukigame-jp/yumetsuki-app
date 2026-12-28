@@ -133,7 +133,7 @@ export default function QuestRanking({ run, archive = false, compact = false, sl
         ? minimumLines.filter(line => line.index === index).map(line => line.label) : [];
       return <Fragment key={player.id}>
         {labels.length > 0 && <li className={styles.rankMinimumLine}>{labels.join(" ／ ")}</li>}
-        {row(player, player.id === data.own?.id)}
+        {row(player, player.id === data?.own?.id)}
       </Fragment>;
     })}</ol>
     {busy && <p role="status">順位を読み込んでいます…</p>}
