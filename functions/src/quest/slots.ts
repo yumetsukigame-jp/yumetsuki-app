@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { matchesXAccountRow } from "../common/normalize";
 import { initialQuestState } from "./engine";
+import { questFragmentsForfeited } from "./psa";
 import { QuestInputError } from "./config";
-import type { QuestPlayer, QuestSlotId, QuestSlotSummary } from "./types";
+import type { QuestPlayer, QuestRules, QuestSlotId, QuestSlotSummary } from "./types";
 
 export type QuestAccount = QuestPlayer & {
   schemaVersion?: number; allowedSlots?: number; initialAllowedSlots?: number; eligibilityVersion?: number;
@@ -18,22 +19,22 @@ export function questSlotId(raw: unknown): QuestSlotId {
 export function matchingQuestSlots(rows: string[], handle: unknown, xRequired: boolean) {
   return xRequired ? Math.min(3, rows.filter(row => matchesXAccountRow(row, handle)).length) : 1;
 }
-export function validFragments(play: QuestPlayer) {
-  return play.reachedStages.includes(4) || play.tileId.startsWith("s4-") ? 0 : play.psaFragments ?? 0;
+export function validFragments(play: QuestPlayer, rules?: QuestRules) {
+  return questFragmentsForfeited(play, rules) ? 0 : play.psaFragments ?? 0;
 }
-export function slotView(account: QuestAccount, plays: QuestPlayer[], slotId: QuestSlotId, allowedSlots: number) {
+export function slotView(account: QuestAccount, plays: QuestPlayer[], slotId: QuestSlotId, allowedSlots: number, rules?: QuestRules) {
   const chosen = plays.find(play => play.slotId === slotId);
   const player = chosen ? { ...chosen, publicId: account.publicId,
     ...(account.presentReward ? { presentReward: account.presentReward } : {}),
     ...(account.psaTicketIssued !== undefined ? { psaTicketIssued: account.psaTicketIssued } : {}) } : null;
   const slots: QuestSlotSummary[] = plays.map(play => ({ slotId: play.slotId ?? 1, tileId: play.tileId,
-    used: play.used, normalGranted: play.normalGranted, psaFragments: validFragments(play), result: play.result }));
-  return { player, allowedSlots, slotId, sharedFragments: account.sharedFragments ?? validFragments(account),
+    used: play.used, normalGranted: play.normalGranted, psaFragments: validFragments(play, rules), result: play.result }));
+  return { player, allowedSlots, slotId, sharedFragments: account.sharedFragments ?? validFragments(account, rules),
     fragmentVersion: account.fragmentVersion ?? 0, slots };
 }
 // Read every slot first, then return a deferred writer so callers can finish their receipt/event reads.
 export async function prepareQuestSlots(tx: FirebaseFirestore.Transaction, ref: FirebaseFirestore.DocumentReference,
-  previous: QuestAccount, allowedSlots: number, version: number) {
+  previous: QuestAccount, allowedSlots: number, version: number, rules?: QuestRules) {
   const snapshots = await Promise.all(([1, 2, 3] as const).map(slot => tx.get(ref.collection("plays").doc(String(slot)))));
   const plays: QuestPlayer[] = [];
   for (const slotId of [1, 2, 3] as const) {
@@ -44,7 +45,7 @@ export async function prepareQuestSlots(tx: FirebaseFirestore.Transaction, ref: 
         fragmentVersion, presentReward, ...legacy } = previous;
       void schemaVersion; void ignored; void initialAllowedSlots; void eligibilityVersion; void sharedFragments;
       void fragmentVersion; void presentReward;
-      plays.push({ ...legacy, slotId, publicPlayId: previous.publicId, psaFragments: validFragments(previous) });
+      plays.push({ ...legacy, slotId, publicPlayId: previous.publicId, psaFragments: validFragments(previous, rules) });
     } else if (slotId <= allowedSlots) {
       plays.push({ ...initialQuestState(), slotId, publicId: previous.publicId, publicPlayId: randomUUID(),
         displayName: previous.displayName, normalGranted: 0, rescueGranted: 0, result: null,
@@ -54,8 +55,8 @@ export async function prepareQuestSlots(tx: FirebaseFirestore.Transaction, ref: 
   const account: QuestAccount = { ...previous, schemaVersion: 2, allowedSlots,
     initialAllowedSlots: previous.initialAllowedSlots ?? allowedSlots,
     eligibilityVersion: previous.eligibilityVersion ?? version,
-    sharedFragments: plays.reduce((sum, play) => sum + validFragments(play), 0),
-    psaFragments: plays.reduce((sum, play) => sum + validFragments(play), 0),
+    sharedFragments: plays.reduce((sum, play) => sum + validFragments(play, rules), 0),
+    psaFragments: plays.reduce((sum, play) => sum + validFragments(play, rules), 0),
     fragmentVersion: previous.fragmentVersion ?? 0 };
   // Routine reads do not rewrite every play and ranking row. Mutating callers still
   // use write() unconditionally; display reads persist only migration/eligibility repairs.
@@ -69,7 +70,7 @@ export async function prepareQuestSlots(tx: FirebaseFirestore.Transaction, ref: 
     void psaFragments; void psaReserved; void presentReward; void psaTicketIssued;
     Object.assign(account, mirror);
     if (plays.some(play => play.psaReserved !== undefined)) {
-      account.psaReserved = plays.some(play => play.psaReserved && !play.reachedStages.includes(4));
+      account.psaReserved = plays.some(play => play.psaReserved && !questFragmentsForfeited(play, rules));
     }
     tx.set(ref, account);
     for (const play of plays) {

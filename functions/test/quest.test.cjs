@@ -524,3 +524,17 @@ test("ranked PSA keeps collecting past five and ignores the first-come slot coun
   assert.equal(ranked.psaTickets, undefined, "A single-player simulation cannot estimate rank winners");
   assert.deepEqual(ranked.groups, simulateQuest({ ...rules, psaLimit: 0 }, 100).groups);
 });
+
+test("new fragment rule forfeits at Ad, keeps a sub-Ad tower, and honors an earlier loss after retreat", () => {
+  const { applyQuestPsa } = require("../lib/quest/psa");
+  const { initialQuestState } = require("../lib/quest/engine");
+  const { rules } = require("./quest-fixtures.cjs");
+  const revised = { ...rules, psaForfeitOnAd: true };
+  const carrying = { ...initialQuestState(), psaFragments: 4 };
+  const reachedAd = { ...carrying, score: revised.upperMin };
+  const tower = { ...carrying, tileId: "s4-00", reachedStages: [1, 2, 3, 4], score: revised.middleMin };
+  assert.equal(applyQuestPsa(carrying, reachedAd, 1, true, revised).lost, 4);
+  assert.equal(applyQuestPsa(carrying, tower, 1, true, revised).fragments, 4);
+  assert.equal(applyQuestPsa(carrying, tower, 1, true, rules).fragments, 0);
+  assert.equal(applyQuestPsa(carrying, { ...carrying, psaForfeited: true }, 1, true, revised).fragments, 0);
+});

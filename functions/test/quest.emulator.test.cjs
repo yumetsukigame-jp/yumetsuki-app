@@ -966,3 +966,29 @@ test("Hope opening freezes prizes and releases each account's per-slot claims wh
   await claim(expiry);
   assert.equal((await db.doc(`users/${expiry}`).get()).get("points"), 52);
 });
+
+test("new Quest fragment receipts are ranked after Ad quota losses while the other slots keep their fragments", async () => {
+  const ref = await run({ rules: { ...rules, psaForfeitOnAd: true, psaLimit: 1, psaRanking: true,
+    upperSeats: 1, upperMin: 68 } });
+  const promoted = await join(ref), winner = await join(ref);
+  const slots = ref.collection("players").doc(promoted).collection("plays");
+  const first = await slots.doc("1").get();
+  await slots.doc("1").update({ score: 65, tileId: "s3-10", psaFragments: 10 });
+  await slots.doc("2").set({ ...first.data(), slotId: 2, publicPlayId: randomUUID(),
+    score: 32, tileId: "s2-02", psaFragments: 2 });
+  await ref.collection("players").doc(winner).collection("plays").doc("1").update({
+    score: 62, tileId: "s4-00", reachedStages: [1, 2, 3, 4], psaFragments: 5,
+  });
+  await settleMinimumRun(ref);
+  const [upper, remaining, tower] = await Promise.all([slots.doc("1").get(), slots.doc("2").get(),
+    ref.collection("players").doc(winner).collection("plays").doc("1").get()]);
+  assert.equal(upper.get("result.group"), "upper");
+  assert.equal(upper.get("psaForfeited"), true);
+  assert.equal(upper.get("psaFragments"), 0);
+  assert.equal(remaining.get("psaFragments"), 2);
+  assert.equal((await slots.parent.get()).get("psaFragments"), 2);
+  assert.equal(tower.get("result.group"), "middle");
+  assert.equal(tower.get("psaFragments"), 5);
+  assert.equal((await ref.collection("rewards").doc(winner).get()).exists, true);
+  assert.equal((await ref.collection("rewards").doc(promoted).get()).exists, false);
+});

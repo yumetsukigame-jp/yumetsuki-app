@@ -8,6 +8,7 @@ export type QuestRules = {
   workCalendar?: boolean;
   psaLimit?: number;
   psaRanking?: boolean;
+  psaForfeitOnAd?: boolean;
   presentReward?: QuestPresentReward;
   upperSeats?: number;
   lowerSeats?: number;
@@ -43,6 +44,7 @@ export type QuestStep = { from: string; to: string; kind: "walk" | "return" | "w
 export type QuestTrace = { steps: QuestStep[]; rewards: { label: string; points: number; tileId: string; stepIndex?: number }[] };
 export type QuestState = {
   psaFragments?: number;
+  psaForfeited?: boolean;
   psaCollectedTiles?: string[];
   psaReserved?: boolean;
   psaTicketIssued?: boolean;

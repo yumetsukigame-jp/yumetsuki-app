@@ -13,7 +13,7 @@ import { questDiceBatches, questNextNormalRelease, questNormalReleased, questPub
 import { questDieSteps, questWorkday } from "@/functions/src/quest/workday";
 import { questDiceDialogue } from "@/functions/src/quest/dialogue";
 import { questTurnLimit } from "@/functions/src/quest/dice";
-import { previewQuestRoll, PSA_FRAGMENT_TARGET } from "@/functions/src/quest/psa";
+import { previewQuestRoll, PSA_FRAGMENT_TARGET, questFragmentsForfeited } from "@/functions/src/quest/psa";
 import { QUEST_LEVEL_LIMIT, questLevelLimit } from "@/functions/src/quest/level";
 import { questPresentReward, questRewardLabel, questRewardRanked } from "@/functions/src/quest/rewards";
 import { NANIKA_TIERS } from "@/functions/src/nanikaGachaTypes";
@@ -224,7 +224,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
         setScoreChange([moveScore && `到達 ${signed(moveScore)}点`, levelScore && `レベル ${signed(levelScore)}点`].filter(Boolean).join(" ／ "));
         const fragmentDelta = (result.player.psaFragments ?? 0) - (player.psaFragments ?? 0);
         const psaMessage = result.player.psaReserved && !player.psaReserved ? "プレゼント枠を確保！" :
-          player.psaReserved && !result.player.psaReserved ? "第４ステージ到達 · プレゼント枠が失効" :
+          player.psaReserved && !result.player.psaReserved ? `${run.rules.psaForfeitOnAd ? "アド以上の評価" : "第4ステージ到達"} · プレゼント枠が失効` :
           fragmentDelta > 0 ? `${selectedSlotId}枠目のプレゼントのかけら ＋${fragmentDelta}` :
           fragmentDelta < 0 ? `${selectedSlotId}枠目の${-fragmentDelta}個が消滅しました。共通のかけらは${result.sharedFragments ?? result.player.psaFragments ?? 0}個です` : "";
         const rewardText = [...sums].map(([label, points]) => `${label} ＋${points}`).join(" ／ ");
@@ -311,6 +311,8 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
     ? questWorkday(run.rules, player.used + 1) : null;
   const quotaMode = !!(run?.rules.upperSeats || run?.rules.lowerSeats);
   const rankedPsa = !!run && questRewardRanked(run.rules);
+  const fragmentLoss = run?.rules.psaForfeitOnAd ? "アド以上の評価" : "第4ステージ到達";
+  const fragmentsForfeited = Boolean(player && questFragmentsForfeited(player, run?.rules));
   const reward = run ? run.rewardSnapshot ?? questPresentReward(run.rules) : null;
   const benefit = player?.presentReward?.benefit ?? reward?.benefit;
   const rewardLabel = questRewardLabel(benefit);
@@ -396,15 +398,15 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           await reload(); if (current()) setStatus("発送申請を受け付けました。");
         })}>発送を申し込む</button>}
     </div> : rewardIssued ? <Link href="/nanika-gacha">{rewardLabel}を使う</Link>
-      : rankedPsa ? <small>{player.reachedStages.includes(4) ? "第４ステージ到達でこの枠のかけらは失効しました。他枠の寄与は保持されています。"
+      : rankedPsa ? <small>{fragmentsForfeited ? `${fragmentLoss}で、この枠のかけらは失効しました。`
         : player.presentReward?.status === "pending" ? "管理者へ報酬の発行状況を確認してください。"
         : player.result ? "今回は報酬の対象外でした。"
-        : `終了時に共通かけらの多い方から${reward.winnerCount}人に${rewardLabel}。第４ステージでこの枠の分だけ失効します。`}</small>
-      : player.psaReserved ? !settling && <small>第４ステージに到達せずに開催を終えると付与されます。</small>
-      : <small>{player.reachedStages.includes(4) ? "第４ステージ到達により、かけら・プレゼント枠は失効しました。"
+        : `終了時に共通かけらの多い方から${reward.winnerCount}人に${rewardLabel}。${fragmentLoss}でこの枠の分だけ失効します。`}</small>
+      : player.psaReserved ? !settling && <small>{fragmentLoss}で失効しなかった場合は、開催終了後に付与されます。</small>
+      : <small>{fragmentsForfeited ? `${fragmentLoss}で、かけらとプレゼント枠が失効しました。`
         : player.result || completed || settling ? "プレゼント枠は未確保です。"
         : !(run.psaRemaining ?? 0) ? "プレゼント枠が埋まり、かけらの出現は終了しました。"
-        : `プレゼント残り ${run.psaRemaining}枠 · 第４ステージで失効`}</small>}
+        : `プレゼント残り ${run.psaRemaining}枠 · ${fragmentLoss}で失効`}</small>}
   </div>;
   const distributionNotice = run && <p className={styles.notice} aria-live="polite">
     {run.state !== "published" || clock >= run.endsAt ? "この開催のサイコロ配布は終了しました。"
@@ -448,7 +450,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
       <p>公開範囲：{run.publicFlags.includes("public") ? "全体公開" : run.publicFlags.includes("limited") ? "限定公開" : "対象者限定"}</p>
       <p>参加条件：{run.publicFlags.filter(flag => flag !== "public").map(flag => questFlags[flag]).join(" ／ ") || "どなたでも参加できます"}</p>
       <p>追加報酬：{reward?.winnerCount ? `${rewardLabel}を${rankedPsa ? "アカウント共通のかけら順位の上位" : "有効な予約の"}${reward.winnerCount}人へ` : "この開催は追加報酬なし"}。</p>
-      {!!reward?.winnerCount && <p className={styles.small}>{rankedPsa ? "有効な共通かけら1個以上。第4ステージへ到達した枠の寄与だけが失効し、他枠の分は保持します。同数は固定順、1アカウント1当選資格です。人数不足時は全適格者が対象です。" : "旧開催の先着制と既存の予約・発行を保持します。"}</p>}
+      {!!reward?.winnerCount && <p className={styles.small}>{rankedPsa ? `${fragmentLoss}で、該当する枠のかけらだけが失効します。` : "旧開催の先着制と既存の予約・発行を保持します。"}</p>}
       {run.publicFlags.includes("x_account_match") && <p className={styles.small}>登録済みXアカウントと一致する行数で最大3枠（3行以上は3枠）。同じ行の複数ハンドルは1枠分です。</p>}
       {archiveId && (run.publicFlags.includes("limited") || !run.publicFlags.includes("public")) && <p className={styles.small}>限定開催のアーカイブ用ID：{run.id}</p>}
       {selecting && <button type="button" disabled={busy} onClick={() => void operation(reload)}>進捗を更新</button>}
@@ -527,7 +529,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
           {slotCount > 1 && <details className={styles.small}><summary>かけらの内訳・枠のルール</summary>
             <p>{view?.slots?.map(slot =>
               `${slot.slotId}枠目（${questSlots.find(item => item.id === slot.slotId)?.color ?? ""}）：${slot.psaFragments}個`).join(" ／ ")}</p>
-            <p>位置・サイコロ・分岐・救済・結果は枠ごと。第4ステージに到達した枠のかけらだけ失効します。</p>
+            <p>位置・サイコロ・分岐・救済・結果は枠ごと。{fragmentLoss}で、該当する枠のかけらだけが失効します。</p>
           </details>}
         </section>
         <div className={gameMode ? styles.gameLayout : undefined} id={`${panelId}-play`} role={slotCount > 1 ? "tabpanel" : undefined} aria-labelledby={slotCount > 1 ? `${panelId}-slot-${selectedSlotId}` : undefined}>
@@ -612,7 +614,7 @@ export default function QuestExperience({ archiveId, rankingOnly = false, select
               <span>星ポイント {player.starPoints}／{(levelLimit - 1) * run.rules.levelPoints}</span>
             </div>
           </section>}
-          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} workday={workday} legacyRescue={run.rules.rescue.enabled} hopeFlowers={hopeOpen && hopeOnSlot && !!hope?.prepared && !hope.die} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !player.reachedStages.includes(4)}>
+          <QuestBoard key={`${run.id}:${selectedSlotId}:${boardFocus}`} slotId={selectedSlotId} player={player} version={run.rules.boardVersion} frames={frames} overlay={overlay} tileReward={tileReward} workday={workday} legacyRescue={run.rules.rescue.enabled} hopeFlowers={hopeOpen && hopeOnSlot && !!hope?.prepared && !hope.die} psaAvailable={open && !view?.reason && (rankedPsa ? !!run.rules.psaLimit : (run.psaRemaining ?? 0) > 0) && !player.psaReserved && !fragmentsForfeited}>
             {error && !categoryPrize && <p role="alert" className={styles.error}>{error}</p>}
             <div role="status" aria-live="polite" className={styles.playFeedback}>
               {status && <><strong>{run.rules.workCalendar ? "今日の勤務結果" : "今回の結果"}</strong><p>{status}</p></>}

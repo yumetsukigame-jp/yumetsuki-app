@@ -1,5 +1,5 @@
 import { questDieSteps } from "./workday";
-import { advanceQuest, questStage, questTile } from "./engine";
+import { advanceQuest, questNaturalGroup, questStage, questTile } from "./engine";
 import type { QuestRules, QuestState } from "./types";
 import { questPresentReward, questRewardRanked } from "./rewards";
 
@@ -12,9 +12,16 @@ const fragmentTiles = new Set([
 
 export function isQuestPsaTile(tileId: string) { return fragmentTiles.has(tileId); }
 
-export function applyQuestPsa(previous: QuestState, next: QuestState, slots: number, ranked = false) {
+export function questFragmentsForfeited(state: QuestState, rules?: QuestRules) {
+  if (!rules?.psaForfeitOnAd) return state.reachedStages.includes(4) || questStage(state.tileId) === 4;
+  if (state.psaForfeited) return true;
+  const grade = questNaturalGroup(state, rules);
+  return grade === "upper" || grade === "top";
+}
+
+export function applyQuestPsa(previous: QuestState, next: QuestState, slots: number, ranked = false, rules?: QuestRules) {
   const fragments = previous.psaFragments ?? 0;
-  if (next.reachedStages.includes(4) || questStage(next.tileId) === 4) return { fragments: 0, reserved: false, collected: false,
+  if (questFragmentsForfeited(next, rules)) return { fragments: 0, reserved: false, collected: false,
     lost: previous.psaReserved ? PSA_FRAGMENT_TARGET : fragments, newlyReserved: false };
   if (previous.psaReserved) return { fragments: 0, reserved: true, collected: false, lost: 0, newlyReserved: false };
 
@@ -30,7 +37,7 @@ export function applyQuestPsa(previous: QuestState, next: QuestState, slots: num
 export function previewQuestRoll(state: QuestState, rules: QuestRules, die: number, psaSlots: number) {
   const next = advanceQuest(state, "roll", rules, die);
   const reward = questPresentReward(rules);
-  const psa = applyQuestPsa(state, next, reward.winnerCount ? psaSlots : 0, questRewardRanked(rules) && !!reward.winnerCount);
+  const psa = applyQuestPsa(state, next, reward.winnerCount ? psaSlots : 0, questRewardRanked(rules) && !!reward.winnerCount, rules);
   const special = new Map<string, number>();
   for (const reward of next.lastTrace?.rewards ?? []) {
     if (reward.label !== "移動") special.set(reward.label, (special.get(reward.label) ?? 0) + reward.points);

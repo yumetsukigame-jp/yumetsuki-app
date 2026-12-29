@@ -1,6 +1,6 @@
 import { advanceQuest, questResult, questTile } from "./engine";
 import { initialQuestState } from "./engine";
-import { applyQuestPsa } from "./psa";
+import { applyQuestPsa, questFragmentsForfeited } from "./psa";
 import { questTurnLimit } from "./dice";
 import { questPresentReward, questRewardRanked } from "./rewards";
 import type { QuestRules, QuestSimulation, QuestState } from "./types";
@@ -22,7 +22,8 @@ export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSi
   const ranked = questRewardRanked(rules);
   const applyPsa = (previous: QuestState, next: QuestState) => {
     if (!trackPsa || previous === next) return next;
-    const prize = applyQuestPsa(previous, next, 1, ranked);
+    const prize = applyQuestPsa(previous, next, 1, ranked, rules);
+    if (rules.psaForfeitOnAd && questFragmentsForfeited(next, rules)) next.psaForfeited = true;
     next.psaFragments = prize.fragments;
     next.psaReserved = prize.reserved;
     if (prize.collected) next.psaCollectedTiles = [...(previous.psaCollectedTiles ?? []), next.tileId];
@@ -51,7 +52,7 @@ export function simulateQuest(rules: QuestRules, trials = 20000, policy: QuestSi
     const group = questResult(state, rules).group;
     result.groups[group]++;
     if (state.psaReserved && result.psaTickets) result.psaTickets[group]++;
-    if (result.presentEligible && (state.psaFragments ?? 0) > 0 && !state.reachedStages.includes(4)) result.presentEligible[group]++;
+    if (result.presentEligible && (state.psaFragments ?? 0) > 0 && !questFragmentsForfeited(state, rules)) result.presentEligible[group]++;
     if (state.reachedStages.includes(3)) result.stage3++;
     if (state.reachedStages.includes(4)) result.stage4++;
     if (state.rescueUsed) result.rescued++;

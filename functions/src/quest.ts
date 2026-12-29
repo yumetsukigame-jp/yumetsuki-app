@@ -6,7 +6,7 @@ import { getYesterdayJST6 } from "./common/date";
 import { matchesXAccountRow } from "./common/normalize";
 import { advanceQuest, initialQuestState, questBoard, questNextDiceRelease, questReleaseKeys, questResult, questTile, QuestRuleError } from "./quest/engine";
 import { grantNanikaRightPlan } from "./nanikaGachaRights";
-import { applyQuestPsa } from "./quest/psa";
+import { applyQuestPsa, questFragmentsForfeited } from "./quest/psa";
 import { forecastQuest, simulateQuest } from "./quest/simulation";
 import { questNormalReleased, questPublicDiceReceived } from "./quest/distribution";
 import { questTurnLimit } from "./quest/dice";
@@ -23,7 +23,7 @@ const menuSettings = db.doc("questConfig/menu");
 const deletions = db.doc("questConfig/deletions").collection("requests");
 type Tx = FirebaseFirestore.Transaction;
 type Snap = FirebaseFirestore.DocumentSnapshot;
-type SettlementPhase = "counts" | "psa" | "upper" | "lower" | "results";
+type SettlementPhase = "counts" | "fragmentTotals" | "psa" | "upper" | "lower" | "results";
 type ExtensionCandidate = QuestHopeEntry & { uid: string; progress: number };
 function compareQuestStanding(a: { score: number; progress: number }, b: { score: number; progress: number }) {
   return a.score - b.score || a.progress - b.progress;
@@ -267,7 +267,7 @@ export const getQuest = callable(async (raw, context) => {
       reason = eligibility.reason;
       if (!latest.exists) return { view: { ...view, allowedSlots: eligibility.allowedSlots }, snapshot: latestRun };
       const prepared = await prepareQuestSlots(tx, ref.collection("players").doc(actor),
-        latest.data() as QuestAccount, eligibility.allowedSlots, activeRun.version);
+        latest.data() as QuestAccount, eligibility.allowedSlots, activeRun.version, activeRun.rules);
       const entry = activeRun.hope && (activeRun.extension || ["open", "closed"].includes(activeRun.hope.state))
         ? (await tx.get(ref.collection("hopeEntries").doc(actor))).data() as QuestHopeEntry | undefined
         : undefined;
@@ -277,7 +277,7 @@ export const getQuest = callable(async (raw, context) => {
           tx, ref, activeRun, actor, prepared.plays, eligibility.allowedSlots, Date.now());
         if (prepared.needsWrite || granted) prepared.write();
       }
-      return { view: slotView(prepared.account, playableSlots(activeRun, prepared.plays), slotId, eligibility.allowedSlots),
+      return { view: slotView(prepared.account, playableSlots(activeRun, prepared.plays), slotId, eligibility.allowedSlots, activeRun.rules),
         entry, snapshot: latestRun };
     });
     view = loaded.view;
@@ -340,9 +340,9 @@ export const joinQuest = callable(async (raw, context) => {
       displayName: String(user.get("displayName") || "星務の補佐役").slice(0, 50),
       result: null, eligibleAt: Date.now(), eligibility: run.publicFlags };
     const prepared = await prepareQuestSlots(tx, playerRef, previous.exists ? previous.data() as QuestAccount : player,
-      allowedSlots, run.version);
+      allowedSlots, run.version, run.rules);
     prepared.write();
-    return slotView(prepared.account, playableSlots(run, prepared.plays), slotId, allowedSlots);
+    return slotView(prepared.account, playableSlots(run, prepared.plays), slotId, allowedSlots, run.rules);
   });
 });
 
@@ -364,7 +364,7 @@ export const actQuest = callable(async (raw, context) => {
     if (!previous.exists) fail("先に参加条件を確認してください", "permission-denied");
     const eligibility = await slotEligibility(tx, run, actor, unlock, previous.exists);
     if (slotId > eligibility.allowedSlots) fail(eligibility.reason ?? "この枠の参加資格がありません", "permission-denied");
-    const prepared = await prepareQuestSlots(tx, playerRef, previous.data() as QuestAccount, eligibility.allowedSlots, run.version);
+    const prepared = await prepareQuestSlots(tx, playerRef, previous.data() as QuestAccount, eligibility.allowedSlots, run.version, run.rules);
     const receipt = saved.exists ? saved : legacy?.exists ? legacy : null;
     if (receipt) {
       if (receipt.get("fingerprint") !== fingerprint &&
@@ -372,11 +372,11 @@ export const actQuest = callable(async (raw, context) => {
         fail("同じIDで別の操作はできません", "already-exists");
       }
       if (run.state === "published") prepared.write();
-      return { ...slotView(prepared.account, playableSlots(run, prepared.plays), slotId, eligibility.allowedSlots), replay: true };
+      return { ...slotView(prepared.account, playableSlots(run, prepared.plays), slotId, eligibility.allowedSlots, run.rules), replay: true };
     }
     assertOpen(run, pointer, ref.id, now);
     const p = playableSlots(run, prepared.plays).find(play => play.slotId === slotId)!;
-    const beforeFragments = validFragments(p);
+    const beforeFragments = validFragments(p, run.rules);
     if (d.version !== p.version) fail("別の操作が反映されています。再読み込みしてください", "aborted");
     if (p.result) fail("結果は確定済みです");
     const releases = normalReleases(run, p, now);
@@ -401,7 +401,7 @@ export const actQuest = callable(async (raw, context) => {
         const taken = run.psaReservedCount ?? 0;
         const prize = applyQuestPsa(p, next,
           !questRewardRanked(run.rules) && prepared.plays.some(play => play.slotId !== slotId && play.psaReserved)
-            ? 0 : run.rules.psaLimit - taken, questRewardRanked(run.rules));
+            ? 0 : run.rules.psaLimit - taken, questRewardRanked(run.rules), run.rules);
         next.psaFragments = prize.fragments;
         if (prize.collected) next.psaCollectedTiles = [...(p.psaCollectedTiles ?? []), next.tileId];
         if (prize.newlyReserved || p.psaReserved) next.psaReserved = prize.reserved;
@@ -416,14 +416,15 @@ export const actQuest = callable(async (raw, context) => {
       { uid: actor, slotId, kind: "normal", count: 1, source: release, at: now });
     for (const release of bonusReleases) tx.set(ref.collection("grants").doc(`${release}_${hash(actor)}_${slotId}`),
       { uid: actor, slotId, kind: "extra", count: 1, source: release, at: now });
-    next.psaFragments = validFragments(next);
+    if (run.rules.psaForfeitOnAd && questFragmentsForfeited(next, run.rules)) next.psaForfeited = true;
+    next.psaFragments = validFragments(next, run.rules);
     const delta = next.psaFragments - beforeFragments;
     prepared.account.sharedFragments = prepared.account.psaFragments = prepared.account.sharedFragments! + delta;
     if (delta) prepared.account.fragmentVersion = (prepared.account.fragmentVersion ?? 0) + 1;
     prepared.plays[prepared.plays.findIndex(play => play.slotId === slotId)] = next;
     prepared.write(); writeProgress(tx, ref, next, !next.pending && d.action !== "sync");
     tx.create(actionRef, { fingerprint, action: d.action, die: d.action === "roll" ? die : null, player: next, at: now });
-    return { ...slotView(prepared.account, playableSlots(run, prepared.plays), slotId, eligibility.allowedSlots), replay: false };
+    return { ...slotView(prepared.account, playableSlots(run, prepared.plays), slotId, eligibility.allowedSlots, run.rules), replay: false };
   });
 });
 
@@ -477,7 +478,7 @@ export const grantQuest = callable(async (raw, context) => {
     }
     assertOpen(run, pointer, ref.id, Date.now());
     if (!previous.exists) fail("参加済みの利用者に付与してください");
-    const prepared = await prepareQuestSlots(tx, playerRef, previous.data() as QuestAccount, eligibility.allowedSlots, run.version);
+    const prepared = await prepareQuestSlots(tx, playerRef, previous.data() as QuestAccount, eligibility.allowedSlots, run.version, run.rules);
     const player = prepared.plays.find(play => play.slotId === slotId)!;
     if (d.kind === "normal") {
       if (run.rules.distribution.mode !== "admin" ||
@@ -516,7 +517,7 @@ export const claimQuestEventRescue = callable(async (raw, context) => {
     assertOpen(run, pointer, ref.id, Date.now());
     if (!run.rules.rescue.enabled || !run.rules.rescue.eventSources.includes(source as "neraiuchi" | "nibuichi")) fail("この開催では対象外の救済です");
     if (!previous.exists) fail("先にクエストへ参加してください");
-    const prepared = await prepareQuestSlots(tx, playerRef, previous.data() as QuestAccount, eligibility.allowedSlots, run.version);
+    const prepared = await prepareQuestSlots(tx, playerRef, previous.data() as QuestAccount, eligibility.allowedSlots, run.version, run.rules);
     const player = prepared.plays.find(play => play.slotId === slotId)!;
     if (player.rescueGranted >= run.rules.rescue.maxGrants) fail("救済の付与上限です");
     if (source === "nibuichi") {
@@ -660,6 +661,7 @@ export const adminSaveQuest = callable(async (raw, context) => {
   const d = questObject(raw, ["runId", "version", "draft"]);
   const draft = validateQuestDraft(d.draft), ref = d.runId ? runs.doc(id(d.runId)) : runs.doc();
   const { accessCode, ...configuration } = draft;
+  configuration.rules.psaForfeitOnAd = true;
   if (!d.runId && !configuration.rules.presentReward) {
     configuration.rules = { ...configuration.rules, psaLimit: 0, psaRanking: true,
       presentReward: { winnerCount: 0, selection: "fragment_rank" } };
@@ -835,7 +837,7 @@ export const adminPublishQuest = callable(async (raw, context) => {
     if (previous?.exists && previous.get("state") !== "archived") fail("現在の開催を確定・アーカイブしてから公開してください");
     if (run.state !== "draft" || d.version !== run.version ||
         run.endsAt <= Date.now()) fail("開催設定・期間を確認してください");
-    tx.update(ref, { state: "published", version: run.version + 1, confirmations: note, publishedBy: actor, publishedAt: Date.now() });
+    tx.update(ref, { state: "published", "rules.psaForfeitOnAd": true, version: run.version + 1, confirmations: note, publishedBy: actor, publishedAt: Date.now() });
     tx.set(current, { runId: ref.id });
     return { runId: ref.id };
   });
@@ -843,13 +845,17 @@ export const adminPublishQuest = callable(async (raw, context) => {
 
 async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReference, run: Run) {
   const minimums = !!(run.rules.upperSeats || run.rules.lowerSeats);
-  const phases = ([
-    ...(minimums ? ["counts"] : []),
-    ...(questRewardRanked(run.rules) && questPresentReward(run.rules).winnerCount ? ["psa"] : []),
-    ...(run.rules.upperSeats ? ["upper"] : []),
-    ...(run.rules.lowerSeats ? ["lower"] : []),
+  const ranked = questRewardRanked(run.rules) && questPresentReward(run.rules).winnerCount > 0;
+  const adjustFragments = run.rules.psaForfeitOnAd && questPresentReward(run.rules).winnerCount > 0;
+  const phases: SettlementPhase[] = [
+    ...(minimums ? ["counts" as const] : []),
+    ...(!adjustFragments && ranked ? ["psa" as const] : []),
+    ...(run.rules.upperSeats ? ["upper" as const] : []),
+    ...(run.rules.lowerSeats ? ["lower" as const] : []),
+    ...(adjustFragments ? ["fragmentTotals" as const] : []),
+    ...(adjustFragments && ranked ? ["psa" as const] : []),
     "results",
-  ] as SettlementPhase[]);
+  ];
   const restart = minimums && !!run.selection && !run.selection.totals && run.selection.phase !== "counts";
   const selection: NonNullable<Run["selection"]> = restart ? { phase: "counts", count: 0 } : run.selection ?? { phase: phases[0], count: 0 };
   const { phase, cursor } = selection;
@@ -870,6 +876,44 @@ async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReferen
       ...(restart ? { cursor: "", summary: newSummary() } : {}),
       selection: page.size < 100 ? { phase: phases[1], count: 0, totals }
         : { phase, count: 0, totals, cursor: { value: 0, id: last!.get("selectionId") } } });
+    return true;
+  }
+  if (phase === "fragmentTotals") {
+    let query = ref.collection("players").orderBy(FieldPath.documentId()).limit(25);
+    if (cursor) query = query.startAfter(cursor.id);
+    const page = await tx.get(query);
+    const accounts = await Promise.all(page.docs.map(async account => {
+      const plays = await tx.get(account.ref.collection("plays"));
+      const all = await Promise.all(plays.docs.map(async doc => {
+        const play = doc.data() as QuestPlayer;
+        const rankRef = ref.collection("settlementPlays").doc(play.publicPlayId!);
+        const rank = await tx.get(rankRef);
+        const forfeited = rank.get("quotaGroup") === "upper" || questFragmentsForfeited(play, run.rules);
+        return { doc, play, rankRef, forfeited };
+      }));
+      return { account, all };
+    }));
+    for (const { account, all } of accounts) {
+      let count = 0, reserved = false;
+      for (const { doc, play, rankRef, forfeited } of all) {
+        if (!forfeited) {
+          count += play.psaFragments ?? 0;
+          reserved ||= Boolean(play.psaReserved);
+        } else if (!play.psaForfeited || play.psaFragments || play.psaReserved) {
+          const loss = { psaForfeited: true, psaFragments: 0, psaReserved: false };
+          tx.update(doc.ref, loss);
+          tx.update(rankRef, loss);
+        }
+      }
+      if (account.get("sharedFragments") !== count || account.get("psaReserved") !== reserved) {
+        tx.update(account.ref, { sharedFragments: count, psaFragments: count, psaReserved: reserved,
+          fragmentVersion: FieldValue.increment(1) });
+        tx.update(ref.collection("fragmentProgress").doc(account.get("publicId")), { score: count, sharedFragments: count });
+      }
+    }
+    tx.update(ref, { selection: page.size < 25
+      ? { phase: phases[phases.indexOf(phase) + 1], count: 0, totals }
+      : { phase, count: 0, totals, cursor: { value: 0, id: page.docs[page.size - 1].id } } });
     return true;
   }
   const field = phase === "psa" ? "psaFragments" : "score";
@@ -925,7 +969,7 @@ async function selectQuestWinners(tx: Tx, ref: FirebaseFirestore.DocumentReferen
     const player = doc.data() as QuestPlayer;
     if (phase === "psa" && !(player.psaFragments ?? 0)) { done = true; break; }
     const group = questResult(player, run.rules).group;
-    if (phase === "psa" ? validFragments(player) === 0 && doc.get("schemaVersion") !== 2 :
+    if (phase === "psa" ? validFragments(player, run.rules) === 0 && doc.get("schemaVersion") !== 2 :
       group === "top" || doc.get("quotaGroup") || group === phase) continue;
     if (phase === "lower" && group === "upper" && totals.upper <= (run.rules.upperSeats ?? 0)) continue;
     if (phase === "psa" && run.extension && doc.get("psaRankWinner") !== true) {
@@ -1139,7 +1183,7 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
       if (run.preparationCursor) query = query.startAfter(run.preparationCursor);
       const page = await tx.get(query);
       const prepared = await Promise.all(page.docs.map(doc => prepareQuestSlots(tx, doc.ref,
-        doc.data() as QuestAccount, doc.get("allowedSlots") ?? 1, run.version)));
+        doc.data() as QuestAccount, doc.get("allowedSlots") ?? 1, run.version, run.rules)));
       prepared.forEach(item => item.write());
       tx.update(ref, { state: "settling", closedAt: run.closedAt ?? Date.now(),
         preparationCursor: page.docs[page.size - 1]?.id ?? run.preparationCursor ?? "",
