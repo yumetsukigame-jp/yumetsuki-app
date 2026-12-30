@@ -170,7 +170,12 @@ async function run() {
         if (action === "listNanikaGacha" || action === "adminGetNanikaGacha") result = { items: slots, points: pointsBalance };
         else if (action === "adminListNanikaRights") {
           rightsInputs.push(input);
-          result = { items: [], nextCursor: null };
+          result = input.tier === "satellite" ? {
+            items: [input.cursor
+              ? { uid: "satellite-next", name: "衛星級の続き", remainingRights: 1 }
+              : { uid: "satellite-first", name: "衛星級の保有者", remainingRights: 2 }],
+            nextCursor: input.cursor ? null : "satellite-first",
+          } : { items: [], nextCursor: null };
         }
         else if (action === "redeemReward") {
           assert.equal(input.participantUid, uid);
@@ -399,6 +404,18 @@ async function run() {
         ]);
         await page.getByText("この種類の権利保有者はいません。", { exact: true }).waitFor();
         assert.equal(rightsInputs.at(-1).tier, preparingTier);
+        const firstAllRequest = rightsInputs.length;
+        await holders.getByRole("combobox").selectOption("all");
+        const satellite = holders.getByRole("region", { name: "何かのPSA10ガチャ（衛星級）", exact: true });
+        await satellite.getByText("衛星級の保有者", { exact: true }).waitFor();
+        await holders.getByRole("region", { name: label, exact: true }).getByText("この種類の権利保有者はいません。").waitFor();
+        assert.deepEqual(rightsInputs.slice(firstAllRequest).map(input => input.tier).sort(),
+          ["planet", "present", "psa", "satellite", "star", "universe"]);
+        await satellite.getByRole("button", { name: "続きを表示" }).click();
+        await satellite.getByText("衛星級の続き", { exact: true }).waitFor();
+        assert.deepEqual(rightsInputs.at(-1), { tier: "satellite", cursor: "satellite-first" });
+        await holders.getByRole("combobox").selectOption(preparingTier);
+        await satellite.waitFor({ state: "hidden" });
         preparingSlot().remainingRights = 1;
         const confirmation = page.getByRole("region", { name: "抽選前の確認" });
         for (const [useRight, choice] of [[true, "points"], [false, "shipping"]]) {
