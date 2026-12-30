@@ -488,22 +488,38 @@ export default function ShippingAdminPage() {
                     >
                       {itemIsDone ? "未発送に戻す" : "発送済みにする"}
                     </button>
-                    {!itemIsDone && <form onSubmit={event => {
-                      event.preventDefault();
-                      void cancelShipping(item, new FormData(event.currentTarget).get("compensation"));
-                    }} style={{ marginTop: 12, display: "flex", flexWrap: "wrap", alignItems: "end", gap: 8 }}>
-                      <label style={{ display: "grid", gap: 4 }}>
-                        キャンセル時の補償
-                        <select name="compensation" defaultValue="points" disabled={busy}>
-                          <option value="points">ポイント返還</option>
-                          {(item.fulfillmentSource === "nanika-gacha" || item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/")) &&
-                            <option value="original">元のガチャの当選権利（1回分）</option>}
-                          {NANIKA_TIERS.map(tier => <option key={tier.id} value={tier.id}>{tier.label}の当選権利（1回分）</option>)}
-                        </select>
-                      </label>
-                      <button type="submit" disabled={busy}
-                        style={{ padding: "10px 16px", background: "#dc2626", color: "white", borderRadius: 8, border: "none" }}>申請をキャンセルする</button>
-                    </form>}
+                    {!itemIsDone && <details style={{ width: "100%", marginTop: 12 }}>
+                      <summary style={{ padding: "12px 16px", border: "1px solid #b91c1c", borderRadius: 8,
+                        color: "#991b1b", background: "#fff", fontWeight: 700, cursor: "pointer" }}>
+                        キャンセル方法を選ぶ
+                      </summary>
+                      <div style={{ display: "grid", gap: 12, padding: 12 }}>
+                        <button type="button" disabled={busy} onClick={() => void cancelShipping(item, "points")}
+                          style={{ padding: "12px 16px", border: "1px solid #991b1b", borderRadius: 8, color: "#991b1b",
+                            background: "#fff", fontWeight: 700 }}>
+                          ポイントを返還してキャンセル
+                        </button>
+                        <form onSubmit={event => {
+                          event.preventDefault();
+                          void cancelShipping(item, new FormData(event.currentTarget).get("refundRight"));
+                        }} style={{ display: "grid", gap: 8, padding: 12, border: "1px solid #cbd5e1", borderRadius: 8 }}>
+                          <label style={{ display: "grid", gap: 4, minWidth: 0, fontWeight: 700 }}>
+                            付与するガチャ権利（1回分）
+                            <select name="refundRight" defaultValue="" required disabled={busy}
+                              style={{ width: "100%", minHeight: 44, padding: 8, border: "1px solid #64748b", borderRadius: 6 }}>
+                              <option value="" disabled>ガチャの種類を選択</option>
+                              {(item.fulfillmentSource === "nanika-gacha" || item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/")) &&
+                                <option value="original">元のガチャの当選権利</option>}
+                              {NANIKA_TIERS.map(tier => <option key={tier.id} value={tier.id}>{tier.label}</option>)}
+                            </select>
+                          </label>
+                          <button type="submit" disabled={busy}
+                            style={{ padding: "12px 16px", borderRadius: 8, background: "#991b1b", color: "white", fontWeight: 700 }}>
+                            ガチャ権利を付与してキャンセル
+                          </button>
+                        </form>
+                      </div>
+                    </details>}
                     </div>
                   )}
                 </div>

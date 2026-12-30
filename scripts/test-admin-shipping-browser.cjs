@@ -31,6 +31,8 @@ async function run() {
                   cost: 40, requestedAt: Date.now() + 1000, timestamp: Date.now(), status: "pending" },
                 { id: "nanika-request", requestId: "nanika-request", uid: recipient, name: "何かの景品",
                   cost: 30, source: "nanika-gacha", nanikaImageId: "fixture-image", requestedAt: Date.now(), status: "pending" },
+                { id: "right-request", requestId: "right-request", uid: recipient, name: "権利返還用の景品",
+                  cost: 30, source: "nanika-gacha", nanikaImageId: "right-image", requestedAt: Date.now() - 1000, status: "pending" },
               ],
               shippingDone: [], selectedRewards: [], shippingHistory: [],
             };
@@ -110,12 +112,13 @@ async function run() {
               let result;
               if (url.pathname === "/recordDailyLogin") result = { points: 100, totalLoginDays: 1 };
               else if (url.pathname === "/adminCancelShipping") {
-                await page.evaluate(data => {
+                const refundRightTier = data.refundRight === "original" ? "star" : data.refundRight;
+                await page.evaluate(({ data, refundRightTier }) => {
                   const record = window.mockAdminShipping.shippingPending.find(item => item.id === data.id);
                   window.mockAdminShipping.shippingPending = window.mockAdminShipping.shippingPending.filter(item => item.id !== data.id);
-                  window.mockAdminShipping.shippingHistory.push({ ...record, status: "cancelled", refundPoints: data.refundPoints });
-                }, data);
-                result = { refundPoints: data.refundPoints, stockRestored: true };
+                  window.mockAdminShipping.shippingHistory.push({ ...record, status: "cancelled", refundPoints: data.refundPoints ?? 0, refundRightTier });
+                }, { data, refundRightTier });
+                result = { refundPoints: data.refundPoints ?? 0, refundRightTier, stockRestored: true };
               } else if (url.pathname === "/adminGetPointHistory") {
                 result = await page.evaluate(data => ({
                   items: window.mockAdminHistory.slice(data.cursor ? 2 : 0, data.cursor ? undefined : 2),
@@ -154,10 +157,15 @@ async function run() {
           await page.goto(`${base}/mock-admin-bootstrap`);
           await page.waitForFunction(() => window.adminFixtureSeeded);
           await page.goto(`${base}/admin/shipping`);
-          const cancel = page.getByRole("button", { name: "申請をキャンセルする", exact: true });
-          await cancel.first().waitFor();
-          assert.equal(await cancel.count(), 2);
-          assert.equal(await cancel.first().evaluate(element => element.previousElementSibling.textContent), "発送済みにする");
+          const chooser = page.locator("summary").filter({ hasText: "キャンセル方法を選ぶ" });
+          const cancel = page.getByRole("button", { name: "ポイントを返還してキャンセル", exact: true });
+          const cancelWithRight = page.getByRole("button", { name: "ガチャ権利を付与してキャンセル", exact: true });
+          await chooser.first().waitFor();
+          assert.equal(await chooser.count(), 3);
+          await chooser.first().click();
+          assert.equal(await cancel.count(), 1);
+          assert.equal(await cancelWithRight.count(), 1);
+          assert.equal(requests.filter(item => item.name === "/adminCancelShipping").length, 0, "Opening must not cancel");
           assert.equal(await page.getByRole("link", { name: "ユーザー管理を開く" }).first().getAttribute("href"), `/admin/users/${recipient}`);
           page.once("dialog", dialog => dialog.dismiss());
           await cancel.first().click();
@@ -165,16 +173,31 @@ async function run() {
           const dialogs = [];
           const accept = async dialog => { dialogs.push(dialog.message()); await dialog.accept(dialog.type() === "prompt" ? "71" : undefined); };
           page.on("dialog", accept);
+          await chooser.nth(1).click();
           await cancel.nth(1).click();
           await page.getByRole("status").filter({ hasText: "71ポイント" }).waitFor();
           assert.equal(dialogs.length, 2);
           assert.ok(dialogs[1].includes("71ポイント"));
           assert.equal(requests.find(item => item.name === "/adminCancelShipping").data.refundPoints, 71);
+          await chooser.last().click();
+          const selectRight = page.getByLabel("付与するガチャ権利（1回分）").last();
+          await cancelWithRight.last().click();
+          assert.equal(await selectRight.evaluate(element => element.validity.valueMissing), true);
+          assert.equal(dialogs.length, 2, "No confirmation before selecting a right");
+          await selectRight.selectOption("original");
+          await cancelWithRight.last().click();
+          await page.getByRole("status").filter({ hasText: "当選権利1回分を付与" }).waitFor();
+          assert.equal(dialogs.length, 3, "Rights must skip the points prompt");
+          assert.match(dialogs[2], /元のガチャ/);
+          const rightCancellation = requests.find(item => item.name === "/adminCancelShipping" && item.data.id === "right-request");
+          assert.equal(rightCancellation.data.refundRight, "original");
+          assert.equal("refundPoints" in rightCancellation.data, false);
           await cancel.first().click();
           await page.getByRole("status").filter({ hasText: "40ポイント" }).waitFor();
           page.off("dialog", accept);
           await page.getByRole("button", { name: /^キャンセル済み/ }).click();
           await page.getByText("キャンセル済み：40ポイント返還", { exact: true }).waitFor();
+          await page.getByText(/キャンセル済み：.*恒星級.*当選権利1回分を付与/).waitFor();
           assert.equal(await cancel.count(), 0);
           assert.equal(await page.getByRole("button", { name: "発送済みにする", exact: true }).count(), 0);
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
