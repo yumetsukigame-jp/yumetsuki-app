@@ -81,7 +81,7 @@ async function appendPlan(tx: Tx, t: NanikaTier, n: number) {
   if (!Array.isArray(ids) || ids.length !== n % POOL_SIZE) fail("画像在庫に不整合があります");
   return (imageId: string) => tx.set(ref, { ids: [...ids, imageId] });
 }
-export async function restoreNanikaShippingPlan(tx: Tx, imageId: string, requestId: string, refundPoints: number, uid: string) {
+export async function restoreNanikaShippingPlan(tx: Tx, imageId: string, requestId: string, uid: string) {
   const image = await tx.get(images.doc(identifier(imageId)));
   if (!image.exists || image.get("state") !== "shipping" || image.get("fulfillmentId") !== requestId) {
     fail("景品の発送・在庫情報が変更されています。再取得してください");
@@ -92,16 +92,20 @@ export async function restoreNanikaShippingPlan(tx: Tx, imageId: string, request
   const append = await appendPlan(tx, t, n);
   const receipt = await tx.get(receipts.doc(requestId));
   if (!receipt.exists || receipt.get("uid") !== uid || receipt.get("imageId") !== imageId || receipt.get("choice") !== "shipping") fail("当選記録が一致しません");
-  return () => {
+  const originalTier = NANIKA_TIERS.find(item => item.id === receipt.get("tier"))?.id;
+  function restore(refundPoints: number, cancellationRightTier?: NanikaTier) {
     append(imageId);
     tx.set(inventory.doc(t), { available: n + 1 }, { merge: true });
     tx.update(image.ref, { state: "ready", poolIndex: n, fulfillmentId: FieldValue.delete() });
-    const cancellation = { shippingCancelled: true, cancellationPoints: refundPoints, cancelledAt: Timestamp.now() };
+    const cancellation = { shippingCancelled: true, cancellationPoints: refundPoints,
+      ...(cancellationRightTier ? { cancellationRightTier } : {}), cancelledAt: Timestamp.now() };
     tx.update(receipt.ref, cancellation);
     tx.set(entryRef(receipt.data()!, requestId), cancellation, { merge: true });
     tx.set(history.doc(receipt.get("uid")).collection("entries").doc(requestId), cancellation, { merge: true });
-    tx.create(db.collection("nanikaGachaAudit").doc(), { operation: "cancel-shipping", receiptId: requestId, imageId, createdAt: Timestamp.now() });
-  };
+    tx.create(db.collection("nanikaGachaAudit").doc(), { operation: "cancel-shipping", receiptId: requestId, imageId,
+      ...(cancellationRightTier ? { cancellationRightTier } : {}), createdAt: Timestamp.now() });
+  }
+  return { originalTier, restore };
 }
 async function removePlan(tx: Tx, t: NanikaTier, n: number, index: number) {
   if (n < 1 || index < 0 || index >= n) fail("画像在庫に不整合があります");
@@ -135,6 +139,7 @@ function receiptView(snapshot: Snap) {
     automatic: d.automatic ?? false,
     shippingCancelled: d.shippingCancelled === true,
     ...(d.shippingCancelled ? { cancellationPoints: d.cancellationPoints } : {}),
+    ...(d.shippingCancelled && d.cancellationRightTier ? { cancellationRightTier: d.cancellationRightTier } : {}),
     usedRight: d.usedRight ?? false,
     animationLevel: resolveGachaAnimationLevel(d.animationLevel),
   };

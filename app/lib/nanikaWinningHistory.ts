@@ -49,7 +49,7 @@ export async function listNanikaWinningHistory(db: Firestore, { tier, cursor }: 
     .orderBy("acceptedAt", "desc").orderBy(FieldPath.documentId(), "desc");
   if (cursor) query = query.startAfter(Timestamp.fromMillis(cursor.lastAt), cursor.lastId);
   const snapshot = await query.select("uid", "name", "imageId", "acceptedAt", "deadline", "choice", "automatic",
-    "shippingCancelled", "cancellationPoints", "exchangePoints").limit(PAGE_SIZE + 1).get();
+    "shippingCancelled", "cancellationPoints", "cancellationRightTier", "exchangePoints").limit(PAGE_SIZE + 1).get();
   const records = snapshot.docs.slice(0, PAGE_SIZE);
   const uids = [...new Set(records.map(record => record.get("uid"))
     .filter((uid): uid is string => typeof uid === "string" && !!uid && !uid.includes("/")))];
@@ -63,7 +63,8 @@ export async function listNanikaWinningHistory(db: Firestore, { tier, cursor }: 
   const shippedIds = new Set(shipped.filter(doc => doc.exists && (doc.get("shipped") === true || doc.get("status") === "done")).map(doc => doc.id));
   const items: NanikaWinningEntry[] = records.map(record => {
     const choice = record.get("choice");
-    const status = record.get("shippingCancelled") === true ? "shipping_cancelled" : choice === "points" ? "points" :
+    const status = record.get("shippingCancelled") === true
+      ? (record.get("cancellationRightTier") ? "shipping_cancelled_right" : "shipping_cancelled") : choice === "points" ? "points" :
       choice === "shipping" ? (shippedIds.has(record.id) ? "shipped" : "shipping_requested") : "pending";
     const nickname = names.get(record.get("uid"));
     const points = record.get(status === "shipping_cancelled" ? "cancellationPoints" : "exchangePoints");

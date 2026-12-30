@@ -111,6 +111,7 @@ test("shows all users and archived rounds with pending, shipped, cancelled and a
     ["shipped", receipt({ choice: "shipping", uid: "bob" })],
     ["points", receipt({ choice: "points", automatic: true })],
     ["cancelled", receipt({ choice: "shipping", shippingCancelled: true, cancellationPoints: 71 })],
+    ["cancelled-right", receipt({ choice: "shipping", shippingCancelled: true, cancellationPoints: 0, cancellationRightTier: "star" })],
   ];
   const f = fixture(rows, [["users/alice", { displayName: "アリス" }], ["users/bob", { displayName: "ボブ", email: "private" }],
     ["shippingDone/shipped", { shipped: true, status: "done", userEmail: "private", address: "private" }]]);
@@ -122,6 +123,8 @@ test("shows all users and archived rounds with pending, shipped, cancelled and a
   assert.equal(byId.get("shipped")?.status, "shipped"); assert.equal(byId.get("shipped")?.nickname, "ボブ");
   assert.equal(byId.get("points")?.points, 30); assert.equal(byId.get("points")?.automatic, true);
   assert.equal(byId.get("cancelled")?.status, "shipping_cancelled"); assert.equal(byId.get("cancelled")?.points, 71);
+  assert.equal(byId.get("cancelled-right")?.status, "shipping_cancelled_right");
+  assert.equal(byId.get("cancelled-right")?.points, null);
   assert.deepEqual(f.joins[1].sort(), ["shippingDone/shipped", "shippingDone/shipping"]);
   for (const item of page.items) assert.deepEqual(Object.keys(item).sort(), ["acceptedAt", "automatic", "expired", "id", "image", "name", "nickname", "points", "status"]);
   assert.equal(JSON.stringify(page).includes("private"), false);

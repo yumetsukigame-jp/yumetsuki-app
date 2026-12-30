@@ -129,33 +129,46 @@ async function shippingState(tx: Tx, data: Record<string, unknown>) {
 }
 
 export const adminCancelShipping = callable(async (raw, actor) => {
-  const data = input(raw, ["id", "source", "requestId", "uid", "refundPoints", "confirmed"]);
+  const data = input(raw, ["id", "source", "requestId", "uid", "refundPoints", "refundRight", "confirmed"]);
   if (data.confirmed !== true) fail("キャンセルの確認が必要です", "invalid-argument");
-  const refund = points(data.refundPoints);
+  const rightChoice = data.refundRight === "original" ? "original" : NANIKA_TIERS.find(tier => tier.id === data.refundRight)?.id;
+  if (data.refundRight !== undefined && (!rightChoice || data.refundPoints !== undefined)) {
+    fail("返還ポイントまたはガチャ権利のどちらか一方を指定してください", "invalid-argument");
+  }
+  const refund = rightChoice ? 0 : points(data.refundPoints);
   return db.runTransaction(async tx => {
     const state = await shippingState(tx, data);
     const { requestId, uid, record, cancellation, cancellationRef, done } = state;
     if (cancellation.exists) {
-      if (cancellation.get("refundPoints") !== refund) fail("すでに別の金額でキャンセル済みです", "already-exists");
-      return { refundPoints: refund, stockRestored: cancellation.get("stockRestored") === true, replay: true };
+      if (cancellation.get("refundPoints") !== refund || cancellation.get("refundRightChoice") !== rightChoice) {
+        fail("すでに別の内容でキャンセル済みです", "already-exists");
+      }
+      return { refundPoints: refund, ...(rightChoice ? { refundRightTier: cancellation.get("refundRightTier") } : {}),
+        stockRestored: cancellation.get("stockRestored") === true, replay: true };
     }
     if (done.exists || state.history.get("shipped") === true || ["done", "cancelled"].includes(state.history.get("status")) ||
       record!.shipped === true || record!.status === "done" || record!.status === "cancelled") fail("発送済み・キャンセル済みの申請はキャンセルできません");
     const userRef = db.doc(`users/${uid}`), user = await tx.get(userRef);
     if (!user.exists) fail("ユーザーが見つかりません", "not-found");
-    const balance = points(user.get("points") ?? 0);
+    const balance = rightChoice ? 0 : points(user.get("points") ?? 0);
     if (!Number.isSafeInteger(balance + refund)) fail("ポイント残高が上限を超えます");
     const redemption = await tx.get(db.collection("rewardRedemptions").doc(requestId));
     const imageId = record!.nanikaImageId ?? (typeof record!.image === "string" ? record!.image.match(/^\/api\/nanika-gacha\/images\/([a-zA-Z0-9_-]+)$/)?.[1] : null);
     const adjustable = imageId || record!.source === "nanika-gacha" || record!.source === "neraiuchi" ||
       requestId.startsWith("gacha_") || String(record!.name).includes("（ガチャ）");
-    const fixedCost = redemption.exists ? points(redemption.get("cost")) : points(record!.cost);
-    if ((record!.source === "quest" && refund !== 0) || ((!adjustable || redemption.exists) && refund !== fixedCost)) fail("通常の商品交換は消費したポイント数で返還してください");
+    if (!rightChoice) {
+      const fixedCost = redemption.exists ? points(redemption.get("cost")) : points(record!.cost);
+      if ((record!.source === "quest" && refund !== 0) || ((!adjustable || redemption.exists) && refund !== fixedCost)) fail("通常の商品交換は消費したポイント数で返還してください");
+    }
     if (redemption.exists && (redemption.get("uid") !== uid || redemption.get("rewardId") !== record!.rewardId)) fail("商品交換の記録が一致しません");
+    const nanikaRestore = imageId ? await restoreNanikaShippingPlan(tx, id(imageId), requestId, uid) : null;
+    const rightTier = rightChoice === "original" ? nanikaRestore?.originalTier : rightChoice;
+    if (rightChoice && !rightTier) fail("元のガチャの種類を確認できません。付与する種類を指定してください");
+    const grantRight = rightTier ? await grantNanikaRightPlan(tx, uid, rightTier) : null;
     let restore: (() => void) | null = null;
     let stockRestored = false;
-    if (imageId) {
-      restore = await restoreNanikaShippingPlan(tx, id(imageId), requestId, refund, uid);
+    if (nanikaRestore) {
+      restore = () => nanikaRestore.restore(refund, rightTier);
       stockRestored = true;
     } else if (!adjustable && typeof record!.rewardId === "string" && record!.rewardId) {
       const reward = await tx.get(db.collection("rewards").doc(id(record!.rewardId)));
@@ -168,8 +181,10 @@ export const adminCancelShipping = callable(async (raw, actor) => {
     }
     const now = Timestamp.now();
     const result = { ...record, uid, requestId, status: "cancelled", shipped: false, cancelledAt: now,
-      refundPoints: refund, stockRestored, cancelledBy: actor };
-    tx.update(userRef, { points: balance + refund });
+      refundPoints: refund, ...(rightTier ? { refundRightTier: rightTier, refundRightChoice: rightChoice } : {}),
+      stockRestored, cancelledBy: actor };
+    if (!rightChoice) tx.update(userRef, { points: balance + refund });
+    grantRight?.();
     restore?.();
     tx.create(cancellationRef, result);
     tx.set(db.collection("shippingHistory").doc(requestId), result);
@@ -182,7 +197,7 @@ export const adminCancelShipping = callable(async (raw, actor) => {
       reason: `発送申請キャンセル：${String(record!.name ?? record!.rewardName ?? "景品")}`,
       previousPoints: balance, pointsAfter: balance + refund, actorUid: actor, createdAt: now,
     });
-    return { refundPoints: refund, stockRestored, replay: false };
+    return { refundPoints: refund, ...(rightTier ? { refundRightTier: rightTier } : {}), stockRestored, replay: false };
   });
 });
 

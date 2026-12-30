@@ -974,6 +974,55 @@ test("shipping qualification uses the configured name, never overwrites other cl
   await call(quest, "claimQuestPresentShipping", { runId: "run", confirmed: true }, "a");
   assert.ok(!data.has(`shippingPending/${requestId}`)); assert.equal(data.get("users/a").points, 100);
 });
+test("shipping cancellation grants the receipt's original tier once and restores the prize", async () => {
+  fixture(undefined, 0, [["a", 0]]);
+  const requestId = "winning-shipment", imageId = "winning-image";
+  const record = { requestId, uid: "a", cost: 30, source: "nanika-gacha", nanikaImageId: imageId, status: "pending" };
+  data.set(`shippingPending/${requestId}`, record);
+  data.set(`selectedRewards/${requestId}`, record);
+  data.set(`nanikaGachaReceipts/${requestId}`, { uid: "a", imageId, tier: "star", roundId: "round", choice: "shipping" });
+  data.set(`nanikaGachaImages/${imageId}`, { state: "shipping", fulfillmentId: requestId, tier: "planet" });
+  data.set("nanikaGachaRights/a", { star: 2, planet: 1 });
+  const request = { id: requestId, requestId, uid: "a", source: "pending", confirmed: true };
+  const cancel = (compensation, actor) => call(operations, "adminCancelShipping", { ...request, ...compensation }, actor);
+  await assert.rejects(cancel({ refundRight: "original" }, "a"), { code: "permission-denied" });
+  await assert.rejects(cancel({ refundRight: "original", refundPoints: 0 }), { code: "invalid-argument" });
+  retry = true;
+  const results = await Promise.all([cancel({ refundRight: "original" }), cancel({ refundRight: "original" })]);
+  assert.deepEqual(results.map(r => [r.refundRightTier, r.stockRestored, r.replay]), [["star", true, false], ["star", true, true]]);
+  assert.equal(data.get("nanikaGachaRights/a").star, 3);
+  assert.equal(data.get("nanikaGachaRights/a").planet, 1);
+  assert.equal(data.get("users/a").points, 100);
+  assert.ok(!data.has(`pointHistory/shipping_cancel_${requestId}`));
+  assert.ok(!data.has(`shippingPending/${requestId}`));
+  assert.ok(!data.has(`selectedRewards/${requestId}`));
+  assert.equal(data.get(`shippingHistory/${requestId}`).refundRightTier, "star");
+  assert.equal(data.get(`nanikaGachaReceipts/${requestId}`).cancellationRightTier, "star");
+  assert.equal(data.get(`nanikaGachaHistory/a/entries/${requestId}`).cancellationRightTier, "star");
+  assert.deepEqual(data.get("nanikaGachaInventory/planet/pages/0").ids, [imageId]);
+  await assert.rejects(cancel({ refundPoints: 0 }), { code: "already-exists" });
+  await assert.rejects(cancel({ refundRight: "universe" }), { code: "already-exists" });
+});
+test("shipping cancellation permits an explicit right without an original draw and rejects shipped requests", async () => {
+  fixture(undefined, 0, [["a", 0]]);
+  const requestId = "item-shipment";
+  const record = { requestId, uid: "a", rewardId: "reward", cost: 30, status: "pending" };
+  data.set(`shippingPending/${requestId}`, record);
+  data.set("rewards/reward", { stock: 3 });
+  const cancel = refundRight => call(operations, "adminCancelShipping", {
+    id: requestId, requestId, uid: "a", source: "pending", refundRight, confirmed: true,
+  });
+  await assert.rejects(cancel("original"), { code: "failed-precondition" });
+  await assert.rejects(cancel("invalid"), { code: "invalid-argument" });
+  data.set(`shippingDone/${requestId}`, { ...record, shipped: true });
+  await assert.rejects(cancel("universe"), { code: "failed-precondition" });
+  assert.ok(!data.has("nanikaGachaRights/a"));
+  data.delete(`shippingDone/${requestId}`);
+  assert.equal((await cancel("universe")).refundRightTier, "universe");
+  assert.equal(data.get("nanikaGachaRights/a").universe, 1);
+  assert.equal(data.get("rewards/reward").stock, 4);
+  assert.equal(data.get("users/a").points, 100);
+});
 test("admin rights bind retries to administrator, user and tier and audit only one grant", async () => {
   fixture(undefined, 0, [["a", 1], ["b", 1]]);
   const request = { uid: "a", tier: "satellite", requestId: "once", confirmed: true, reason: "Fixture" };

@@ -17,6 +17,7 @@ import LoadingState from "@/app/components/LoadingState";
 import { withRetry } from "@/app/lib/retry";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import ShippingPoints from "@/components/nanika-gacha/ShippingPoints";
+import { NANIKA_TIERS, type NanikaTier } from "@/app/lib/nanikaGacha";
 
 type UserData = {
   name?: string;
@@ -42,6 +43,7 @@ type PendingItem = {
   shippedAt?: { toDate: () => Date } | Date | number | string | null;
   status?: "pending" | "done" | "cancelled";
   refundPoints?: number;
+  refundRightTier?: NanikaTier;
   fulfillmentSource?: string;
   userName?: string;
   userEmail?: string;
@@ -49,6 +51,11 @@ type PendingItem = {
   userNickname?: string;
   xAccountConfirmed?: boolean;
 };
+
+function compensationLabel(refundPoints = 0, rightTier?: NanikaTier) {
+  const tier = NANIKA_TIERS.find(tier => tier.id === rightTier);
+  return tier ? `${tier.label}の当選権利1回分を付与` : `${refundPoints}ポイント返還`;
+}
 
 export default function ShippingAdminPage() {
   const [list, setList] = useState<PendingItem[]>([]);
@@ -235,25 +242,36 @@ export default function ShippingAdminPage() {
     finally { operationGuard.current = false; setBusy(false); }
   };
 
-  const cancelShipping = async (item: PendingItem) => {
+  const cancelShipping = async (item: PendingItem, method: FormDataEntryValue | null) => {
     if (operationGuard.current) return;
     const requestId = item.requestId ?? item.id;
-    const adjustable = !!item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/") ||
-      item.fulfillmentSource === "nanika-gacha" || item.fulfillmentSource === "neraiuchi" ||
-      requestId.startsWith("gacha_") || item.name?.includes("（ガチャ）");
-    const input = adjustable ? window.prompt("キャンセル時にポイントへ変換する金額を入力してください（0以上の整数）", String(item.cost ?? 0)) : String(item.cost ?? "");
-    if (input === null) return;
-    const refundPoints = Number(input);
-    if (!input.trim() || !Number.isSafeInteger(refundPoints) || refundPoints < 0) {
-      setOperationError("返還ポイントは0以上の整数で指定してください。"); return;
+    let compensation: { refundPoints: number } | { refundRight: "original" | NanikaTier };
+    let label: string;
+    if (method === "points") {
+      const adjustable = !!item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/") ||
+        item.fulfillmentSource === "nanika-gacha" || item.fulfillmentSource === "neraiuchi" ||
+        requestId.startsWith("gacha_") || item.name?.includes("（ガチャ）");
+      const input = adjustable ? window.prompt("キャンセル時にポイントへ変換する金額を入力してください（0以上の整数）", String(item.cost ?? 0)) : String(item.cost ?? "");
+      if (input === null) return;
+      const refundPoints = Number(input);
+      if (!input.trim() || !Number.isSafeInteger(refundPoints) || refundPoints < 0) {
+        setOperationError("返還ポイントは0以上の整数で指定してください。"); return;
+      }
+      compensation = { refundPoints };
+      label = compensationLabel(refundPoints);
+    } else {
+      const tier = method === "original" ? "original" : NANIKA_TIERS.find(tier => tier.id === method)?.id;
+      if (!tier) return;
+      compensation = { refundRight: tier };
+      label = tier === "original" ? "元のガチャの当選権利1回分を付与" : compensationLabel(0, tier);
     }
-    if (!window.confirm(`${item.userNickname}さんの「${item.name}」の発送申請を本当にキャンセルしますか？\n${refundPoints}ポイントを返し、商品在庫・何かの景品ガチャの抽選候補へ戻します。\n発送は行われず、この操作は取り消せません。`)) return;
+    if (!window.confirm(`${item.userNickname}さんの「${item.name}」の発送申請を本当にキャンセルしますか？\n補償：${label}\n発送は行われず、この操作は取り消せません。`)) return;
     operationGuard.current = true; setBusy(true); setOperationError(""); setOperationMessage("");
     try {
-      const response = await httpsCallable<unknown, { refundPoints: number; stockRestored: boolean }>(functions, "adminCancelShipping")({
-        id: item.id, source: item.source, requestId, uid: item.uid, refundPoints, confirmed: true,
+      const response = await httpsCallable<unknown, { refundPoints: number; refundRightTier?: NanikaTier; stockRestored: boolean }>(functions, "adminCancelShipping")({
+        id: item.id, source: item.source, requestId, uid: item.uid, ...compensation, confirmed: true,
       });
-      setOperationMessage(`申請をキャンセルし、${response.data.refundPoints}ポイントを返しました。${response.data.stockRestored ? "在庫・抽選候補を戻しました。" : "自動で戻せる在庫がないため、景品の管理状況をご確認ください。"}`);
+      setOperationMessage(`申請をキャンセルしました（${compensationLabel(response.data.refundPoints, response.data.refundRightTier)}）。${response.data.stockRestored ? "在庫・抽選候補を戻しました。" : "自動で戻せる在庫がないため、景品の管理状況をご確認ください。"}`);
       await fetchData();
     } catch (error) { setOperationError(error instanceof Error ? error.message : "キャンセル結果を確認できませんでした。同じ内容で再試行してください。"); }
     finally { operationGuard.current = false; setBusy(false); }
@@ -410,7 +428,7 @@ export default function ShippingAdminPage() {
                     </span>
                     <br />
                     <span style={{ fontSize: "12px", color: "#666" }}>
-                      {item.status === "cancelled" ? `キャンセル済み：${item.refundPoints ?? 0}ポイント返還` : itemIsDone
+                      {item.status === "cancelled" ? `キャンセル済み：${compensationLabel(item.refundPoints, item.refundRightTier)}` : itemIsDone
                         ? `発送済み：${formatDate(item.shippedAt)}`
                         : "未発送"}
                     </span>
@@ -470,8 +488,22 @@ export default function ShippingAdminPage() {
                     >
                       {itemIsDone ? "未発送に戻す" : "発送済みにする"}
                     </button>
-                    {!itemIsDone && <button type="button" disabled={busy} onClick={() => void cancelShipping(item)}
-                      style={{ marginTop: 12, padding: "10px 16px", background: "#dc2626", color: "white", borderRadius: 8, border: "none" }}>申請をキャンセルする</button>}
+                    {!itemIsDone && <form onSubmit={event => {
+                      event.preventDefault();
+                      void cancelShipping(item, new FormData(event.currentTarget).get("compensation"));
+                    }} style={{ marginTop: 12, display: "flex", flexWrap: "wrap", alignItems: "end", gap: 8 }}>
+                      <label style={{ display: "grid", gap: 4 }}>
+                        キャンセル時の補償
+                        <select name="compensation" defaultValue="points" disabled={busy}>
+                          <option value="points">ポイント返還</option>
+                          {(item.fulfillmentSource === "nanika-gacha" || item.nanikaImageId || item.image?.startsWith("/api/nanika-gacha/images/")) &&
+                            <option value="original">元のガチャの当選権利（1回分）</option>}
+                          {NANIKA_TIERS.map(tier => <option key={tier.id} value={tier.id}>{tier.label}の当選権利（1回分）</option>)}
+                        </select>
+                      </label>
+                      <button type="submit" disabled={busy}
+                        style={{ padding: "10px 16px", background: "#dc2626", color: "white", borderRadius: 8, border: "none" }}>申請をキャンセルする</button>
+                    </form>}
                     </div>
                   )}
                 </div>

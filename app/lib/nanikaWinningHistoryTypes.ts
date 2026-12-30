@@ -1,4 +1,4 @@
-export type NanikaWinningStatus = "pending" | "shipping_requested" | "shipped" | "points" | "shipping_cancelled";
+export type NanikaWinningStatus = "pending" | "shipping_requested" | "shipped" | "points" | "shipping_cancelled" | "shipping_cancelled_right";
 export type NanikaWinningEntry = {
   id: string;
   name: string;
@@ -22,4 +22,5 @@ export const NANIKA_WINNING_STATUS_LABELS: Record<NanikaWinningStatus, string> =
   shipped: "発送済み",
   points: "ポイント受取済み",
   shipping_cancelled: "発送キャンセル・ポイント受取済み",
+  shipping_cancelled_right: "発送キャンセル・ガチャ権利付与済み",
 };
