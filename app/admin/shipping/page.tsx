@@ -18,6 +18,7 @@ import { withRetry } from "@/app/lib/retry";
 import { formatJstDateTime } from "@/app/lib/dateTime";
 import ShippingPoints from "@/components/nanika-gacha/ShippingPoints";
 import { NANIKA_TIERS, type NanikaTier } from "@/app/lib/nanikaGacha";
+import { nanikaPsaDetails } from "@/app/lib/nanikaWinningPrize";
 
 type UserData = {
   name?: string;
@@ -74,8 +75,8 @@ export default function ShippingAdminPage() {
   const [page, setPage] = useState(1);
   const perPage = 10;
 
-  const toggleOpen = (id: string) => {
-    setOpenMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleOpen = (id: string, defaultOpen: boolean) => {
+    setOpenMap((prev) => ({ ...prev, [id]: !(prev[id] ?? defaultOpen) }));
   };
 
   /* --------------------------------------------------
@@ -385,6 +386,7 @@ export default function ShippingAdminPage() {
         {paginatedList.map((item) => {
           const itemIsDone = isDone(item);
           const isOpen = openMap[item.id] ?? !itemIsDone;
+          const psa = isOpen ? nanikaPsaDetails(item.nanikaImageId, item.image) : null;
 
           return (
             <div
@@ -398,7 +400,7 @@ export default function ShippingAdminPage() {
             >
               {/* ▼ ヘッダー */}
               <div
-                onClick={() => toggleOpen(item.id)}
+                onClick={() => toggleOpen(item.id, !itemIsDone)}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -441,6 +443,10 @@ export default function ShippingAdminPage() {
               {/* ▼ 詳細 */}
               {isOpen && (
                 <div style={{ marginTop: "12px" }}>
+                  {psa && <>
+                    <p><strong>鑑定番号：</strong> {psa.cert}</p>
+                    <p><strong>PSAグレード：</strong> {psa.grade ? `PSA ${psa.grade}` : "未確認"}</p>
+                  </>}
                   <p><strong>ニックネーム：</strong> {item.userNickname}</p>
                   <p><strong>X：</strong> {item.userX}</p>
 

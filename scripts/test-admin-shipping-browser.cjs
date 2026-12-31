@@ -30,7 +30,7 @@ async function run() {
                 { id: "normal-request", requestId: "normal-request", uid: recipient, rewardId: "fixture", name: "通常商品",
                   cost: 40, requestedAt: Date.now() + 1000, timestamp: Date.now(), status: "pending" },
                 { id: "nanika-request", requestId: "nanika-request", uid: recipient, name: "何かの景品",
-                  cost: 30, source: "nanika-gacha", nanikaImageId: "fixture-image", requestedAt: Date.now(), status: "pending" },
+                  cost: 30, source: "nanika-gacha", nanikaImageId: "psa-cert-157435306", requestedAt: Date.now(), status: "pending" },
                 { id: "right-request", requestId: "right-request", uid: recipient, name: "権利返還用の景品",
                   cost: 30, source: "nanika-gacha", nanikaImageId: "right-image", requestedAt: Date.now() - 1000, status: "pending" },
               ],
@@ -162,6 +162,12 @@ async function run() {
           const cancelWithRight = page.getByRole("button", { name: "ガチャ権利を付与してキャンセル", exact: true });
           await chooser.first().waitFor();
           assert.equal(await chooser.count(), 3);
+          await page.getByText("鑑定番号： 157435306", { exact: true }).waitFor();
+          await page.getByText("PSAグレード： PSA 6", { exact: true }).waitFor();
+          assert.equal(await page.getByText("鑑定番号：", { exact: true }).count(), 1);
+          await page.getByText("何かの景品", { exact: true }).click();
+          await page.getByText("PSAグレード： PSA 6", { exact: true }).waitFor({ state: "hidden" });
+          await page.getByText("何かの景品", { exact: true }).click();
           await chooser.first().click();
           assert.equal(await cancel.count(), 1);
           assert.equal(await cancelWithRight.count(), 1);

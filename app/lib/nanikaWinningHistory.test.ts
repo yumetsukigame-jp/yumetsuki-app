@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Timestamp, type Firestore } from "firebase-admin/firestore";
 import { listNanikaWinningHistory, nanikaWinningSince, NanikaWinningRequestError, parseNanikaWinningQuery } from "./nanikaWinningHistory";
+import { nanikaPsaDetails } from "./nanikaWinningPrize";
 
 type Row = Record<string, unknown>;
 const NOW = Date.parse("2026-12-27T12:00:00+09:00");
@@ -151,6 +152,15 @@ test("uses the exact winning image and certificate grade without scanning or add
   assert.deepEqual(f.joins, [["users/alice"]]);
   assert.equal(f.reads[0].fields.includes("imageId"), true);
 });
+test("resolves PSA shipping details by the certificate ID or legacy image path without guessing grades", () => {
+  assert.deepEqual(nanikaPsaDetails("psa-cert-157435306"), { cert: "157435306", grade: "6" });
+  assert.deepEqual(nanikaPsaDetails(undefined, "/api/nanika-gacha/images/psa-cert-154679093"),
+    { cert: "154679093", grade: "9" });
+  assert.deepEqual(nanikaPsaDetails("psa-cert-000000000"), { cert: "000000000", grade: null });
+  assert.equal(nanikaPsaDetails("present-fixture"), null);
+  assert.equal(nanikaPsaDetails(undefined, "/unrelated/psa-cert-157435306"), null);
+});
+
 test("does not duplicate grades or assign grades to ungraded presents", async () => {
   const { nanikaWinningPrize } = await import("./nanikaWinningPrize");
   assert.equal(nanikaWinningPrize("PSA9 カード", "psa-cert-154679093", "psa").name, "PSA9 カード");
