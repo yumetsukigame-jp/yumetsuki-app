@@ -15,6 +15,7 @@ class Timestamp {
   toMillis() { return this.value; }
   toDate() { return new Date(this.value); }
   static fromMillis(value) { return new Timestamp(value); }
+  static fromDate(value) { return new Timestamp(value.getTime()); }
   static now() { return new Timestamp(now); }
 }
 const copy = value => {
@@ -1028,4 +1029,24 @@ test("star/universe movement is replay-safe, preserves fixed identity and reject
   assert.equal(data.get("nanikaGachaInventory/universe").available, 50);
   assert.equal(data.get("nanikaGachaInventory/universe/pages/0").ids.length, 50);
   assert.equal(data.has("nanikaGachaSlots/universe"), false, "Image operations must not initialize or publish a slot");
+});
+
+
+test("daily release remains playable during the final Japan evening and rejects draws after month-end", async () => {
+  await fixture(0);
+  now = Date.parse("2027-02-28T18:00:00+09:00");
+  const {code}=await legacyGacha.createGachaCode.run({title:"Month-end fixture",mode:"count",resetType:"daily",publicFlags:["public"],
+    point:{cost:0,maxPerUser:1},totalCount:10,expiresAt:"2027-02-28T23:59:59.999+09:00",
+    frames:[{label:"Thanks",maxCount:10,rewardMin:1,rewardMax:1,shippingEnabled:false}]},ctx("admin"));
+  await legacyGacha.unlockGachaCode.run({code},ctx("alice"));
+  await legacyGacha.useGachaCode.run({code},ctx("alice"));
+  assert.equal(data.get("users/alice").points,101);
+  now=Date.parse("2027-03-01T00:00:00+09:00");
+  await assert.rejects(legacyGacha.unlockGachaCode.run({code},ctx("bob")),e=>e.code==="failed-precondition");
+  await assert.rejects(legacyGacha.useGachaCode.run({code},ctx("bob")),e=>e.code==="failed-precondition");
+  assert.equal(data.get("users/bob").points,100);assert.equal(data.get(`gachaCodes/${code}`).frames[0].usedCount,1);
+  now=Date.parse("2027-02-28T23:59:59.998+09:00");
+  beforeNextTransaction=()=>{now=Date.parse("2027-03-01T00:00:00+09:00");};
+  await assert.rejects(legacyGacha.useGachaCode.run({code},ctx("bob")),e=>e.code==="failed-precondition");
+  assert.equal(data.get("users/bob").points,100);assert.equal(data.get(`gachaCodes/${code}`).frames[0].usedCount,1);
 });

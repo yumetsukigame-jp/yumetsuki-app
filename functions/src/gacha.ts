@@ -2,7 +2,8 @@ import * as admin from "firebase-admin";
 import * as functions from "firebase-functions/v1";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 
-import { nowJST, getYesterdayJST6 } from "./common/date";
+import { getYesterdayJST6 } from "./common/date";
+import { gachaHasExpired } from "./gachaExpiry";
 import {
   finalizeArchiveWithAnnouncement,
   getHomeAnnouncementRef,
@@ -348,7 +349,7 @@ export const unlockGachaCode = functions
     }
 
     const gacha = gachaSnap.data() as GachaDocument;
-    if (gacha.expiresAt && gacha.expiresAt.toDate() < nowJST()) {
+    if (gachaHasExpired(gacha.expiresAt)) {
       throw new functions.https.HttpsError(
         "failed-precondition",
         "期限切れのガチャです"
@@ -416,8 +417,7 @@ export const useGachaCode = functions
         );
       }
 
-      const now = nowJST();
-      if (gacha.expiresAt && gacha.expiresAt.toDate() < now) {
+      if (gachaHasExpired(gacha.expiresAt)) {
         throw new functions.https.HttpsError(
           "failed-precondition",
           "期限切れのガチャです"
@@ -528,8 +528,7 @@ export const useGachaCode = functions
         }
         const freshGacha = freshGachaSnap.data() as GachaDocument;
         if (
-          freshGacha.expiresAt &&
-          freshGacha.expiresAt.toDate() < nowJST()
+          gachaHasExpired(freshGacha.expiresAt)
         ) {
           throw new functions.https.HttpsError(
             "failed-precondition",
