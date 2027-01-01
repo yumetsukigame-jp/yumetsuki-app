@@ -38,10 +38,28 @@ async function join(ref, uid = randomUUID()) {
   return uid;
 }
 async function seed(ref, uid, changes) {
-  const player = { ...(await ref.collection("players").doc(uid).get()).data(), ...changes };
-  updateQuestScore(player, rules);
-  await ref.collection("players").doc(uid).set(player);
+  const accountRef = ref.collection("players").doc(uid), playRef = accountRef.collection("plays").doc("1");
+  const [account, current, runDoc] = await Promise.all([accountRef.get(), playRef.get(), ref.get()]);
+  const player = { ...(current.exists ? current.data() : account.data()), ...changes };
+  updateQuestScore(player, runDoc.get("rules"));
+  await playRef.set(player);
+  const accountFields = Object.fromEntries(["psaTicketIssued", "presentReward", "psaRankWinner"].filter(key => key in changes).map(key => [key, changes[key]]));
+  if (Object.keys(accountFields).length) await accountRef.set(accountFields, { merge: true });
+  await db.runTransaction(async tx => {
+    const saved = await tx.get(accountRef);
+    const prepared = await require("../lib/quest/slots").prepareQuestSlots(tx, accountRef, saved.data(), saved.get("allowedSlots") ?? 1, runDoc.get("version"), runDoc.get("rules"));
+    prepared.write();
+  });
   return player;
+}
+async function finalizeAll(ref) {
+  let result;
+  for (let page = 0; page < 80; page++) {
+    result = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+    if (result.complete) return result;
+    assert.notEqual(result.waitingForHope, true, "This fixture expects no open Hope phase");
+  }
+  throw Error("Fixture settlement did not complete");
 }
 const action = (ref, uid, version, name = "roll", requestId = randomUUID()) =>
   call("actQuest", { runId: ref.id, requestId, version, action: name }, uid);
@@ -85,7 +103,7 @@ test("menu settings default to admin, support subscribers/public, reject unautho
 test("current run/player/ranking never mixes past runs, and archive selection is explicit", async () => {
   const past = await run(), uid = await join(past);
   await seed(past, uid, { tileId: "s3-10", used: 9, starPoints: 48 });
-  await call("adminFinalizeQuest", { runId: past.id, confirmed: true });
+  await finalizeAll(past);
   const current = await run();
   await db.doc(`users/${uid}`).set({ points: 42 });
   const before = await call("getQuest", {}, uid);
@@ -107,12 +125,14 @@ test("concurrent resend is exactly once; conflicting request IDs/versions reject
   const requestId = randomUUID();
   const results = await Promise.all(Array.from({ length: 5 }, () => action(ref, uid, 0, "roll", requestId)));
   assert.ok(results.every(item => item.player.used === 1 && item.player.lastDie === results[0].player.lastDie));
-  assert.equal((await ref.collection("players").doc(uid).collection("actions").get()).size, 1);
+  assert.equal((await ref.collection("players").doc(uid).collection("plays").doc("1").collection("actions").get()).size, 1);
   await assert.rejects(action(ref, uid, 0, "sync", requestId), { code: "already-exists" });
   const concurrent = await Promise.allSettled([action(ref, uid, 1), action(ref, uid, 1)]);
   assert.equal(concurrent.filter(item => item.status === "fulfilled").length, 1);
   await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
-  assert.deepEqual((await action(ref, uid, 0, "roll", requestId)).player, results[0].player);
+  const latest = (await ref.collection("players").doc(uid).collection("plays").doc("1").get()).data();
+  assert.deepEqual((await action(ref, uid, 0, "roll", requestId)).player, latest);
+  assert.equal(latest.used, 2);
   await assert.rejects(action(ref, uid, 2));
   assert.equal((await db.doc(`users/${uid}`).get()).get("points"), 42);
 });
@@ -156,7 +176,7 @@ test("v3 flower draw, rewards and recorded path persist once across concurrent r
   assert.equal(player.lastDie, 5);
   assert.equal(player.lastTrace.steps[0].from, "s3-05");
   assert.deepEqual((await call("getQuest", {}, actor)).player.visitedPaths, player.visitedPaths);
-  assert.equal((await ref.collection("players").doc(actor).collection("actions").get()).size, 1);
+  assert.equal((await ref.collection("players").doc(actor).collection("plays").doc("1").collection("actions").get()).size, 1);
   assert.equal((await ref.collection("turns").doc("8").collection("players").doc(player.publicId).get()).get("tileId"), player.tileId);
 });
 test("configured 1 and 99 turn limits agree across saved draft, release, roll, ranking and finalization", async () => {
@@ -184,7 +204,7 @@ test("configured 1 and 99 turn limits agree across saved draft, release, roll, r
     const ranking = await call("listQuestProgress", { runId: ref.id, turn: maxTurns }, actor);
     assert.equal(ranking.items[0].used, maxTurns);
     await assert.rejects(call("listQuestProgress", { runId: ref.id, turn: maxTurns + 1 }, actor));
-    const finalized = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+    const finalized = await finalizeAll(ref);
     assert.equal(finalized.summary.completed, 1);
     assert.equal((await call("getQuest", { runId: ref.id, archive: true }, actor)).player.result.used, maxTurns);
   }
@@ -287,6 +307,7 @@ test("bulk releases reject scheduled, stale and closed runs while committed repl
     call("adminReleaseQuestDice", release), call("adminFinalizeQuest", { runId: ref.id, confirmed: true }),
   ]);
   assert.equal((await call("getQuest", {}, uid)).dueDice, 0);
+  await finalizeAll(ref);
   assert.equal((await call("getQuest", { runId: ref.id, archive: true }, uid)).dueDice, 0);
   assert.ok([0, 1].includes((await ref.get()).get("adminReleased") ?? 0));
   if (delivery.status === "fulfilled") assert.equal((await call("adminReleaseQuestDice", release)).granted, false);
@@ -306,7 +327,7 @@ test("daily carry-over grants use unique day+uid IDs and synchronize just once",
   await assert.rejects(action(ref, uid, 1, "sync"));
   const unclaimed = await join(ref);
   assert.equal((await call("getQuest", {}, unclaimed)).dueDice, 4);
-  await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  await finalizeAll(ref);
   assert.equal((await call("getQuest", {}, unclaimed)).dueDice, 0);
   assert.equal((await call("getQuest", { runId: ref.id, archive: true }, unclaimed)).dueDice, 0);
 });
@@ -321,7 +342,7 @@ test("eligibility flags are conjunctive, normalized like gacha, and saved at joi
   await call("joinQuest", { runId: ref.id }, uid);
   await db.doc(`users/${uid}`).update({ subscriber: false, xAccount: "@other" });
   await seed(ref, uid, { normalGranted: 1 });
-  assert.equal((await action(ref, uid, 0)).player.used, 1);
+  await assert.rejects(action(ref, uid, 0), { code: "permission-denied" });
 });
 test("private codes unlock only their run, do not bypass eligibility, and never leak in archives or guest data", async () => {
   const code = "quest-test-code", codeHash = require("node:crypto").createHash("sha256").update(code).digest("hex");
@@ -335,7 +356,7 @@ test("private codes unlock only their run, do not bypass eligibility, and never 
   await assert.rejects(call("joinQuest", { runId: ref.id }, uid), { code: "permission-denied" });
   await db.doc(`users/${uid}`).update({ subscriber: true });
   await call("joinQuest", { runId: ref.id }, uid);
-  await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  await finalizeAll(ref);
   assert.ok(!JSON.stringify(await call("listQuestArchives", {})).includes(ref.id));
   await assert.rejects(call("listQuestArchives", { cursor: ref.id }));
   assert.equal((await call("getQuest", { runId: ref.id, archive: true }, uid)).run.id, ref.id);
@@ -363,6 +384,7 @@ test("end-exclusive time and concurrent finalization cannot advance or grant aft
   const ref = await run(), uid = await join(ref);
   await seed(ref, uid, { normalGranted: 14 });
   await Promise.allSettled([action(ref, uid, 0), call("adminFinalizeQuest", { runId: ref.id, confirmed: true })]);
+  await finalizeAll(ref);
   const player = (await ref.collection("players").doc(uid).get()).data();
   assert.equal(player.result.used, player.used);
   assert.equal(player.result.tileId, player.tileId);
@@ -380,6 +402,7 @@ test("end-exclusive time and concurrent finalization cannot advance or grant aft
   const grant = { runId: granting.id, uid: target, grantId: randomUUID(), kind: "rescue", count: 1, reason: "close race" };
   const [delivery] = await Promise.allSettled([call("grantQuest", grant),
     call("adminFinalizeQuest", { runId: granting.id, confirmed: true })]);
+  await finalizeAll(granting);
   const frozen = (await granting.collection("players").doc(target).get()).data();
   assert.ok([0, 1].includes(frozen.rescueCredits));
   assert.ok(frozen.result);
@@ -395,9 +418,9 @@ test("finalization resumes pages, hides partial summary, and never double-counts
   await batch.commit();
   const first = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
   assert.equal(first.complete, false);
-  assert.equal(first.summary.total, 100);
+  assert.equal((await ref.get()).get("preparationCursor"), "test-024");
   assert.equal((await call("getQuest", {}, null)).run.summary, undefined);
-  const second = await call("adminFinalizeQuest", { runId: ref.id, confirmed: true });
+  const second = await finalizeAll(ref);
   assert.equal(second.complete, true);
   assert.equal(second.summary.total, 105);
   assert.equal(second.summary.completed, 52);
@@ -489,7 +512,7 @@ test("admin deletion stops writes, resumes failed cleanup automatically, and can
 });
 test("publishing needs no simulation or review but preserves confirmation, version, period and admin checks", async () => {
   const old = await run();
-  await call("adminFinalizeQuest", { runId: old.id, confirmed: true });
+  await finalizeAll(old);
   const draft = {
     title: "Test draft", description: "", thumbnail: "/quest/menu-thumbnail-v2.jpg",
     startsAt: Date.now() + 600000, endsAt: Date.now() + 1200000, publicFlags: ["public"],
@@ -512,7 +535,7 @@ test("publishing needs no simulation or review but preserves confirmation, versi
   await assert.rejects(call("adminSaveQuest", { runId: saved.runId, version: updated.version + 1, draft }));
   const another = await call("adminSaveQuest", { draft });
   await assert.rejects(call("adminPublishQuest", { ...another, confirmed: true }));
-  await call("adminFinalizeQuest", { runId: saved.runId, confirmed: true });
+  await finalizeAll(db.doc(`questRuns/${saved.runId}`));
   await call("adminPublishQuest", { ...another, confirmed: true, reviewNote: "" });
 });
 test("client Rules deny all Quest data to participants and admins, including nested/private paths", async () => {
@@ -991,4 +1014,29 @@ test("new Quest fragment receipts are ranked after Ad quota losses while the oth
   assert.equal(tower.get("psaFragments"), 5);
   assert.equal((await ref.collection("rewards").doc(winner).get()).exists, true);
   assert.equal((await ref.collection("rewards").doc(promoted).get()).exists, false);
+});
+
+test("archiving automatically issues unclaimed gacha rights once per slot, including multiple rights of one tier", async () => {
+  const ref = await run();
+  const winner = await join(ref), other = await join(ref);
+  const slots = ref.collection("players").doc(winner).collection("plays");
+  const first = (await slots.doc("1").get()).data();
+  await slots.doc("2").set({ ...first, slotId: 2, publicPlayId: randomUUID() });
+  await slots.doc("3").set({ ...first, slotId: 3, publicPlayId: randomUUID() });
+  const otherSlot = ref.collection("players").doc(other).collection("plays").doc("1");
+  await otherSlot.update({ score: 58 });
+  await ref.update({ categoryPrizes: { revision: 1, prizes: { lower: { kind: "nanika_right", tier: "satellite" },
+    middle: { kind: "points", points: 30 } } } });
+  await db.doc(`nanikaGachaRights/${winner}`).set({ satellite: 1 });
+  await ref.collection("categoryPrizeClaims").doc(`${winner}_1`).set({ choice: "nanika_right" });
+  await settleMinimumRun(ref);
+  assert.equal((await ref.get()).get("categoryRightsState"), "pending");
+  await api.finalizeEndedQuest.run({});
+  await api.finalizeEndedQuest.run({});
+  const claim = await ref.collection("categoryPrizeClaims").get();
+  assert.equal(claim.size, 3);
+  assert.equal(claim.docs.filter(d => d.get("automatic") === true).length, 2);
+  assert.equal((await db.doc(`nanikaGachaRights/${winner}`).get()).get("satellite"), 3);
+  assert.equal((await ref.get()).get("categoryRightsState"), "complete");
+  assert.equal((await db.doc(`users/${other}`).get()).get("points"), 42);
 });

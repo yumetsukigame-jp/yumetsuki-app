@@ -39,6 +39,8 @@ type Run = Omit<QuestDraft, "accessCode"> & {
   hope?: QuestPublicRun["hope"];
   categoryPrizes?: { revision: number; prizes: QuestCategoryPrizes };
   categoryPrizesLockedAt?: number;
+  categoryRightsState?: "pending" | "complete";
+  categoryRightsCursor?: string;
   closedAt?: number; cursor?: string; summary?: QuestSummary;
   rewardSnapshot?: QuestPresentReward;
   extension?: {
@@ -96,6 +98,13 @@ function playableSlots(run: Run, plays: QuestPlayer[]) {
   return run.extension && run.state === "published"
     ? plays.map(play => ({ ...play, result: null }))
     : plays;
+}
+function archiveQuestFields(run: Run) {
+  return {
+    state: "archived",
+    ...(Object.values(run.categoryPrizes?.prizes ?? {}).some(prize => prize.kind === "nanika_right")
+      ? { categoryRightsState: "pending" } : {}),
+  };
 }
 function isQuestResultFinal(run: Run, actor: string, entry: QuestHopeEntry | undefined, now: number) {
   if (run.state === "archived") return true;
@@ -1087,7 +1096,7 @@ export const adminCloseQuestHope = callable(async (raw, context) => {
   return db.runTransaction(async tx => {
     const run = getRun(await tx.get(ref));
     if (run.state !== "settling" || !run.hope || !["ready", "open"].includes(run.hope.state)) return fail("開始待ちまたは挑戦受付中の開催を選んでください");
-    tx.update(ref, { state: "archived", hope: { ...run.hope, state: "closed" } });
+    tx.update(ref, { ...archiveQuestFields(run), hope: { ...run.hope, state: "closed" } });
     return { complete: true };
   });
 });
@@ -1139,10 +1148,10 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
     if (run.state === "deleting") return { complete: true };
     if (run.state === "archived") return { complete: true, summary: run.summary };
     if (run.state !== "published" && run.state !== "settling") fail("公開済み開催を指定してください");
-    if (!allowEarly && Date.now() < run.endsAt) fail("まだ開催中です");
+    if (!allowEarly && run.state === "published" && Date.now() < run.endsAt) fail("まだ開催中です");
     if (run.hope?.state === "open" || run.hope?.state === "ready") {
       if (Date.now() >= run.hope.endsAt) {
-        tx.update(ref, { state: "archived", hope: { ...run.hope, state: "closed" } });
+        tx.update(ref, { ...archiveQuestFields(run), hope: { ...run.hope, state: "closed" } });
         return { complete: true, summary: run.summary };
       }
       if (run.hope.state === "ready" && run.hope.startsAt !== undefined && Date.now() >= run.hope.startsAt) {
@@ -1166,7 +1175,7 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
       }
       const boundary = { cutoff, ...(cutoffProgress === undefined ? {} : { cutoffProgress }) };
       if (Date.now() >= run.hope.endsAt) {
-        tx.update(ref, { state: "archived", hope: { ...run.hope, state: "closed", ...boundary } });
+        tx.update(ref, { ...archiveQuestFields(run), hope: { ...run.hope, state: "closed", ...boundary } });
         return { complete: true, summary: run.summary };
       }
       const ready = run.hope.startsAt === undefined || Date.now() < run.hope.startsAt;
@@ -1309,7 +1318,7 @@ async function finalizePage(ref: FirebaseFirestore.DocumentReference, allowEarly
       const { uid: winnerUid, ...entry } = winner;
       tx.set(ref.collection("hopeEntries").doc(winnerUid), entry);
     }
-    tx.update(ref, { state: complete ? "archived" : "settling",
+    tx.update(ref, { ...(complete ? archiveQuestFields(run) : { state: "settling" }),
       ...(run.extension ? { extension: { ...run.extension, hopeCandidates: baseComplete ? [] : hopeCandidates,
         ...(winner ? { additionalHopeUid: winner.uid } : {}) } } : {}),
       ...(startHope ? { hope: { ...run.hope, state: run.extension ? "ready" : "selecting" } } : {}),
@@ -1430,18 +1439,75 @@ export const adminFinalizeQuest = callable(async (raw, context) => {
   if (d.confirmed !== true) fail("進行と付与の停止を確認してください");
   return finalizePage(runs.doc(id(d.runId)), true);
 });
+async function grantArchivedQuestCategoryRights(ref: FirebaseFirestore.DocumentReference) {
+  return db.runTransaction(async tx => {
+    const run = getRun(await tx.get(ref));
+    if (run.state !== "archived" || run.categoryRightsState !== "pending") return true;
+    let query = ref.collection("players").orderBy(FieldPath.documentId()).limit(10);
+    if (run.categoryRightsCursor) query = query.startAfter(run.categoryRightsCursor);
+    const page = await tx.get(query);
+    const plans = await Promise.all(page.docs.map(async account => {
+      const actor = account.id;
+      const plays = await tx.get(account.ref.collection("plays"));
+      const missing = await Promise.all(plays.docs.map(async doc => {
+        const player = doc.data() as QuestPlayer;
+        const group = player.result?.group;
+        const prize = group && run.categoryPrizes?.prizes[group];
+        const slotId = player.slotId;
+        if (!group || !slotId || prize?.kind !== "nanika_right") return null;
+        const receipt = await tx.get(ref.collection("categoryPrizeClaims").doc(`${actor}_${slotId}`));
+        return receipt.exists ? null : { receipt, slotId, group, prize };
+      }));
+      const claims = missing.filter((claim): claim is NonNullable<typeof claim> => claim !== null);
+      const counts = new Map<(typeof claims)[number]["prize"]["tier"], number>();
+      for (const { prize } of claims) counts.set(prize.tier, (counts.get(prize.tier) ?? 0) + 1);
+      const grants = await Promise.all([...counts].map(([tier, count]) => grantNanikaRightPlan(tx, actor, tier, count)));
+      return { actor, claims, grants };
+    }));
+    for (const { actor, claims, grants } of plans) {
+      for (const grant of grants) grant();
+      for (const { receipt, slotId, group, prize } of claims) {
+        const requestId = `quest_category_${hash(JSON.stringify([ref.id, actor, slotId]))}`;
+        tx.create(receipt.ref, { uid: actor, slotId, group, prize, choice: "nanika_right",
+          requestId, claimedAt: Date.now(), automatic: true });
+      }
+    }
+    const complete = page.size < 10;
+    tx.update(ref, complete
+      ? { categoryRightsState: "complete", categoryRightsCursor: FieldValue.delete() }
+      : { categoryRightsCursor: page.docs[page.size - 1].id });
+    return complete;
+  });
+}
+
 export const finalizeEndedQuest = functions.region("us-east1").runWith({ timeoutSeconds: 540 })
   .pubsub.schedule("every 5 minutes").timeZone("Asia/Tokyo").onRun(async () => {
     const deadline = Date.now() + 240000;
     const pending = await runs.where("state", "in", ["published", "settling"]).limit(10).get();
     for (const snapshot of pending.docs) {
+      if (Date.now() >= deadline) break;
       if (snapshot.get("state") === "settling" || Date.now() >= snapshot.get("endsAt")) {
-        let complete = false;
-        while (!complete && Date.now() < deadline) {
-          const result = await finalizePage(snapshot.ref, false);
-          if (result.waitingForHope) break;
-          complete = result.complete;
+        try {
+          let complete = false;
+          while (!complete && Date.now() < deadline) {
+            const result = await finalizePage(snapshot.ref, false);
+            if (result.waitingForHope) break;
+            complete = result.complete;
+          }
+        } catch (error) {
+          console.error("クエストの集計再開に失敗", snapshot.id, error instanceof Error ? error.message : "unknown");
         }
+      }
+    }
+    const claims = await runs.where("categoryRightsState", "==", "pending").limit(10).get();
+    for (const snapshot of claims.docs) {
+      if (Date.now() >= deadline) break;
+      try {
+        while (Date.now() < deadline && !(await grantArchivedQuestCategoryRights(snapshot.ref))) {
+          // The cursor advances in the same transaction as each page's receipts.
+        }
+      } catch (error) {
+        console.error("クエストのガチャ権利の自動付与に失敗", snapshot.id, error instanceof Error ? error.message : "unknown");
       }
     }
     const removing = await deletions.where("state", "==", "deleting").limit(3).get();

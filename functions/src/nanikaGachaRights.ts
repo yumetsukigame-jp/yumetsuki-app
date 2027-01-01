@@ -19,10 +19,10 @@ export function nanikaRightCount(snapshot: FirebaseFirestore.DocumentSnapshot | 
   return count;
 }
 
-export async function grantNanikaRightPlan(tx: FirebaseFirestore.Transaction, uid: string, tier: NanikaTier) {
+export async function grantNanikaRightPlan(tx: FirebaseFirestore.Transaction, uid: string, tier: NanikaTier, amount = 1) {
   const ref = getFirestore().collection("nanikaGachaRights").doc(uid);
   const snapshot = await tx.get(ref);
-  const next = nanikaRightCount(snapshot, tier) + 1;
+  const next = nanikaRightCount(snapshot, tier) + amount;
   if (!Number.isSafeInteger(next)) {
     throw new functions.https.HttpsError("failed-precondition", "景品ガチャ権利の回数が上限に達しています");
   }
