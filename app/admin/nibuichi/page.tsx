@@ -200,10 +200,10 @@ export default function AdminNibuichiPage() {
   const isFixed = todayResult?.processed === true;
 
   const options = [
-    { key: "bakuado", label: "爆アド", img: "/nibuichi/bakuado.webp" },
-    { key: "nibuni", label: "ニブニ", img: "/nibuichi/nibuni.webp" },
-    { key: "nibuichi", label: "ニブイチ", img: "/nibuichi/nibuichi.webp" },
-    { key: "nibuzero", label: "ニブゼロ", img: "/nibuichi/nibuzero.webp" },
+    { key: "bakuado", label: "爆アド", img: "/nibuichi/bakuado.webp", defaultPoints: 2000 },
+    { key: "nibuni", label: "ニブニ", img: "/nibuichi/nibuni.webp", defaultPoints: 750 },
+    { key: "nibuichi", label: "ニブイチ", img: "/nibuichi/nibuichi.webp", defaultPoints: 500 },
+    { key: "nibuzero", label: "ニブゼロ", img: "/nibuichi/nibuzero.webp", defaultPoints: 250 },
   ];
 
   const totalBattle =
@@ -281,7 +281,11 @@ export default function AdminNibuichiPage() {
             <button
               key={opt.key}
               disabled={isFixed && !editMode}
-              onClick={() => setSelected(opt.key)}
+              onClick={() => {
+                if (selected === opt.key) return;
+                setSelected(opt.key);
+                setRewardPoints(opt.defaultPoints);
+              }}
               className={`border rounded-lg overflow-hidden shadow ${
                 selected === opt.key ? "ring-4 ring-red-400" : ""
               } ${(isFixed && !editMode) ? "opacity-60 cursor-not-allowed" : ""}`}
